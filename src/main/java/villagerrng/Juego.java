@@ -88,6 +88,18 @@ public final class Juego {
         return mc().currentScreen instanceof GuiMerchant;
     }
 
+    static boolean esSingleplayer() {
+        return mc().isSingleplayer();
+    }
+
+    /** Tab list ping in ms, or -1 if unknown. */
+    static int ping() {
+        Minecraft mc = mc();
+        if (mc.getConnection() == null || mc.player == null) return -1;
+        net.minecraft.client.network.NetworkPlayerInfo info = mc.getConnection().getPlayerInfo(mc.player.getUniqueID());
+        return info == null ? -1 : info.getResponseTime();
+    }
+
     static Container contenedor() {
         return jugador().openContainer;
     }

@@ -1,14 +1,17 @@
 package villagerrng;
 
+import io.netty.channel.Channel;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.audio.ISound;
 import net.minecraft.client.gui.GuiMerchant;
 import net.minecraft.entity.IMerchant;
+import net.minecraft.network.NetworkManager;
 import net.minecraft.village.MerchantRecipe;
 import net.minecraft.village.MerchantRecipeList;
 import net.minecraftforge.client.event.sound.PlaySoundEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
+import net.minecraftforge.fml.common.network.FMLNetworkEvent;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -48,13 +51,64 @@ public final class Escucha {
     /** Last server tick number that ended. */
     public static volatile long srvFin;
 
-    /** nanoTime at which server tick 'tick' started (0 if not recorded). */
+    /** True when the player is on a remote server (not singleplayer and not the LAN host). */
+    static volatile boolean remoto;
+    /** Remote click send offset in ns after the estimated start of tick (tick-1). */
+    static volatile long envioRemotoNs = 30_000_000L;
+    /** Arrival counter and time of the last window confirmation packet. */
+    static volatile int confirmaciones;
+    static volatile long ultimaConfirmacion;
+    private static final String NOMBRE_TAP = "villagerrng_tap";
+
+    /** Installs the network tap when the connection is not local. */
+    @SubscribeEvent
+    public void onConnect(FMLNetworkEvent.ClientConnectedToServerEvent event) {
+        limpiar();
+        try {
+            if (event.isLocal()) return;
+            NetworkManager nm = event.getManager();
+            if (nm == null) return;
+            Channel ch = nm.channel();
+            if (ch == null) return;
+            if (ch.pipeline().get(NOMBRE_TAP) == null) {
+                ch.pipeline().addBefore("packet_handler", NOMBRE_TAP, new TapRed());
+            }
+            remoto = true;
+        } catch (Throwable t) {
+            System.out.println("[VillagerRNG] Could not listen to the network: " + t);
+        }
+    }
+
+    /** Called on the network thread for each window confirmation packet. */
+    static void confirmacion(long nano) {
+        ultimaConfirmacion = nano;
+        ++confirmaciones;
+    }
+
+    public static boolean esRemoto() {
+        return remoto;
+    }
+
+    /** True when the remote server clock is locked and ready to use. */
+    public static boolean remotoListo() {
+        return remoto && RelojRemoto.listo();
+    }
+
+    /** Current server tick number (integrated counter or remote estimate). */
+    public static long tickActual() {
+        if (remoto) return RelojRemoto.tickAhora(System.nanoTime());
+        return srvTick;
+    }
+
+    /** nanoTime at which server tick 'tick' starts (integrated) or is estimated to start (remote). */
     public static long horaInicio(long tick) {
+        if (remoto) return RelojRemoto.inicioDe(tick);
         return srvIni[(int) (tick & (SRV_N - 1))];
     }
 
     /** Server tick whose start is the latest one not after 'nano'. */
     public static long tickServidorEn(long nano) {
+        if (remoto) return RelojRemoto.tickEn(nano);
         long last = srvTick;
         if (last <= 0L) return -1L;
         long oldest = Math.max(1L, last - SRV_N + 2L);
@@ -68,6 +122,7 @@ public final class Escucha {
 
     @SubscribeEvent
     public void onServerTick(TickEvent.ServerTickEvent event) {
+        if (remoto) return;
         if (event.phase == TickEvent.Phase.START) {
             long n = srvTick + 1L;
             srvIni[(int) (n & (SRV_N - 1))] = System.nanoTime();
@@ -101,6 +156,11 @@ public final class Escucha {
         listas = 0;
         ultimaLista = null;
         reloj = 0L;
+        remoto = false;
+        RelojRemoto.limpiar();
+        confirmaciones = 0;
+        ultimaConfirmacion = 0L;
+        envioRemotoNs = 30_000_000L;
     }
 
     @SubscribeEvent
@@ -137,8 +197,33 @@ public final class Escucha {
         }
     }
 
+    /** Offset in ns after the start (estimate) of tick 'tick-1' at which to send a click. */
+    public static long offsetEnvioNs() {
+        if (remoto) return envioRemotoNs;
+        return Control.ENVIO_MS * 1_000_000L;
+    }
+
+    static void fijarEnvioRemoto(long ns) {
+        envioRemotoNs = ns;
+    }
+
+    /** True when the remote clock has a recent confirmed anchor. */
+    public static boolean relojFresco() {
+        return RelojRemoto.fresco(System.nanoTime(), 2_000_000_000L);
+    }
+
+    /** Called on the network thread when a villager sound packet arrives from a remote server. */
+    static void sonidoRed(String nombre, float pitch, double x, double y, double z, long llegada) {
+        if (nombre == null || !nombre.startsWith("entity.villager.")) return;
+        if (!(nombre.endsWith(".ambient") || nombre.endsWith(".trading")
+                || nombre.endsWith(".yes") || nombre.endsWith(".no"))) return;
+        int tono = (int) (pitch * 63.0f);
+        sonidos.add(new Sonido(nombre, tono, pitch, x, y, z, llegada, tickServidorEn(llegada)));
+    }
+
     @SubscribeEvent
     public void onSound(PlaySoundEvent event) {
+        if (remoto) return;
         String name = event.getName();
         if (name == null || !name.startsWith("entity.villager.")) return;
         if (!(name.endsWith(".ambient") || name.endsWith(".trading")

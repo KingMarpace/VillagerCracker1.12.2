@@ -16,6 +16,8 @@ public final class Control implements Runnable {
     static final int ESPACIADO = 31;
     /** Send the click this many ms after the start of the previous server tick. */
     static final long ENVIO_MS = 8L;
+    /** Remote mode: how late after the planned send time a click is still sent. */
+    static final long MARGEN_TARDIO_NS = 10_000_000L;
     final String objetivo;
     final int maxCandidatas;
     volatile boolean parar;
@@ -46,7 +48,7 @@ public final class Control implements Runnable {
     }
 
     void esperarHasta(long tick) throws InterruptedException {
-        while (Escucha.srvTick < tick) {
+        while (Escucha.tickActual() < tick) {
             if (parar) throw new InterruptedException("stopped");
             Thread.sleep(1L);
         }
@@ -55,7 +57,7 @@ public final class Control implements Runnable {
     /** Waits until server tick 'tick' has started. False on timeout. */
     boolean esperarInicio(long tick) throws InterruptedException {
         long limite = System.nanoTime() + 2_000_000_000L;
-        while (Escucha.srvTick < tick) {
+        while (Escucha.tickActual() < tick) {
             if (parar) throw new InterruptedException("stopped");
             if (System.nanoTime() > limite) return false;
             Thread.sleep(1L);
@@ -64,11 +66,41 @@ public final class Control implements Runnable {
     }
 
     /**
+     * Remote mode: waits until the estimated send time for tick 'tickPrev' with 'offsetNs'.
+     * Returns that nanoTime, or Long.MIN_VALUE when the clock is not fresh or time is gone.
+     */
+    long esperarEnvio(long tickPrev, long offsetNs) throws InterruptedException {
+        while (true) {
+            if (parar) throw new InterruptedException("stopped");
+            if (!Escucha.relojFresco()) return Long.MIN_VALUE;
+            long ini = Escucha.horaInicio(tickPrev);
+            if (ini == 0L) return Long.MIN_VALUE;
+            long objetivo = ini + offsetNs;
+            long ahora = System.nanoTime();
+            long resto = objetivo - ahora;
+            if (resto <= 0L) return objetivo;
+            if (resto > 25_000_000L) {
+                Thread.sleep(Math.max(1L, Math.min(20L, (resto - 20_000_000L) / 1_000_000L)));
+            } else {
+                Thread.yield();
+            }
+        }
+    }
+
+    /**
      * Sends a click packet during server tick (tick-1), so the server processes it at the
      * start of server tick 'tick' (before the villager ticks).
      */
     boolean enviarEn(Packet<?> pkt, Packet<?> extra, long tick) throws InterruptedException {
         long prev = tick - 1L;
+        if (Escucha.esRemoto()) {
+            long objetivo = esperarEnvio(prev, Escucha.offsetEnvioNs());
+            if (objetivo == Long.MIN_VALUE) return false;
+            if (System.nanoTime() - objetivo > MARGEN_TARDIO_NS) return false;
+            Juego.enviar(pkt);
+            if (extra != null) Juego.enviar(extra);
+            return true;
+        }
         if (!esperarInicio(prev)) return false;
         long ini = Escucha.horaInicio(prev);
         if (ini == 0L) return false;
@@ -171,7 +203,7 @@ public final class Control implements Runnable {
             Juego.cerrarMenu();
             return null;
         });
-        esperarHasta(Escucha.srvTick + 2L);
+        esperarHasta(Escucha.tickActual() + 2L);
     }
 
     static boolean poner(int id, int count, int dest) {
@@ -192,6 +224,83 @@ public final class Control implements Runnable {
         return r != null && r;
     }
 
+    /**
+     * Remote mode: finds the click send offset with harmless clicks on the empty payment
+     * slot (no trade, no sound, no RNG use) and the arrival time of the server's window
+     * confirmation. A click sent at time E(M)+x is processed at tick M when x is small
+     * enough (click reaches the server before tick M starts) and at tick M+1 otherwise.
+     */
+    void calibrarRemoto() throws InterruptedException {
+        long lo = -120_000_000L;
+        long hi = 40_000_000L;
+        boolean ok = true;
+        for (int it = 0; it < 7 && ok && !parar; ++it) {
+            long x = (lo + hi) / 2L;
+            CPacketClickWindow pk;
+            try {
+                pk = VillagerRng.enJuego(() -> Juego.prepararClic(0));
+            } catch (RuntimeException e) {
+                ok = false;
+                break;
+            }
+            if (pk == null) {
+                ok = false;
+                break;
+            }
+            int antes = Escucha.confirmaciones;
+            long M = Escucha.tickActual();
+            if (M == 0L) {
+                ok = false;
+                break;
+            }
+            long objetivo = Escucha.horaInicio(M) + x;
+            while (objetivo < System.nanoTime() + 60_000_000L) {
+                ++M;
+                objetivo = Escucha.horaInicio(M) + x;
+            }
+            long obj = esperarEnvio(M, x);
+            if (obj == Long.MIN_VALUE) {
+                ok = false;
+                break;
+            }
+            Juego.enviar(pk);
+            long limite = System.nanoTime() + 1_500_000_000L;
+            while (Escucha.confirmaciones == antes && System.nanoTime() < limite) {
+                if (parar) throw new InterruptedException("stopped");
+                Thread.sleep(1L);
+            }
+            if (Escucha.confirmaciones == antes) {
+                ok = false;
+                break;
+            }
+            long F = Escucha.ultimaConfirmacion;
+            long label = Escucha.tickServidorEn(F);
+            if (label <= M) lo = x;
+            else hi = x;
+        }
+        if (parar) throw new InterruptedException("stopped");
+        if (ok) {
+            long x = (lo + hi) / 2L;
+            long offset = 25_000_000L + x;
+            Escucha.fijarEnvioRemoto(offset);
+            System.out.println(String.format(
+                    "[VillagerRNG] remote calibration: RTT ~ %.1f ms, send offset %.1f ms",
+                    (25.0 - x / 1e6), offset / 1e6));
+        } else {
+            int ping = -1;
+            try {
+                ping = VillagerRng.enJuego(Juego::ping);
+            } catch (RuntimeException ignored) {
+            }
+            long rtt = ping > 0 ? ping * 1_000_000L : 20_000_000L;
+            long offset = 50_000_000L - rtt;
+            Escucha.fijarEnvioRemoto(offset);
+            System.out.println(String.format(
+                    "[VillagerRNG] remote calibration failed (tab ping %d ms); using send offset %.1f ms",
+                    ping, offset / 1e6));
+        }
+    }
+
     @Override
     public void run() {
         try {
@@ -210,12 +319,24 @@ public final class Control implements Runnable {
         final String nombre = objetivo;
         final Buscador.Objetivo obj = Objetivos.porNombre(nombre);
         long finSrv = System.currentTimeMillis() + 1500L;
-        while (Escucha.srvTick == 0L && System.currentTimeMillis() < finSrv && !parar) {
-            Thread.sleep(20L);
-        }
-        if (Escucha.srvTick == 0L) {
-            chat("This mod needs a singleplayer (integrated server) world.");
-            return;
+        boolean sp = Boolean.TRUE.equals(VillagerRng.enJuego(Juego::esSingleplayer));
+        if (sp) {
+            while (Escucha.srvTick == 0L && System.currentTimeMillis() < finSrv && !parar) {
+                Thread.sleep(20L);
+            }
+            if (Escucha.srvTick == 0L) {
+                chat("The singleplayer server tick clock is not ready; press F7 again in a moment.");
+                return;
+            }
+        } else {
+            long finRem = System.currentTimeMillis() + 5000L;
+            while (!Escucha.remotoListo() && System.currentTimeMillis() < finRem && !parar) {
+                Thread.sleep(20L);
+            }
+            if (!Escucha.remotoListo()) {
+                chat("Remote server clock not ready. Wait a few seconds and press F7 again.");
+                return;
+            }
         }
         aldeano = VillagerRng.enJuego(Juego::aldeanoCercano);
         if (aldeano == null) {
@@ -276,6 +397,7 @@ public final class Control implements Runnable {
                 return null;
             });
             dormir(300);
+            if (Escucha.esRemoto()) calibrarRemoto();
             if (!prepararCompra(ultima)) {
                 chat("Missing items in inventory to fill slots 0/1 for: " + ultima);
                 return;
@@ -289,7 +411,7 @@ public final class Control implements Runnable {
             paso = 1;
             // Give the placement click time to play its sound and reset the sound timer.
             dormir(250);
-            long W = Escucha.srvTick + 28L;
+            long W = Escucha.tickActual() + 28L;
             int s0 = Escucha.sonidos.size();
             boolean fallo = false;
             boolean caliente = false;
@@ -329,7 +451,7 @@ public final class Control implements Runnable {
             }
             List<Escucha.Sonido> rec = sonidosDesde(s0);
             long finEspera = esp[20] + 12L;
-            while (rec.size() < 21 && Escucha.srvTick < finEspera && !parar) {
+            while (rec.size() < 21 && Escucha.tickActual() < finEspera && !parar) {
                 dormir(20L);
                 rec = sonidosDesde(s0);
             }
@@ -413,12 +535,12 @@ public final class Control implements Runnable {
             seg.compactar();
             int probes = 0;
             while (!seg.unico() && probes < 18 && !seg.estados.isEmpty() && !parar) {
-                long ahoraRel = Escucha.srvTick - origin;
+                long ahoraRel = Escucha.tickActual() - origin;
                 int minGap = (int) Math.max(ESPACIADO, ahoraRel - seg.tick + 9L);
                 int sonda = seg.mejorSonda(minGap, 1200);
                 if (sonda < 0) sonda = seg.tick + minGap;
                 long target = origin + sonda;
-                if (target < Escucha.srvTick + 8L) {
+                if (target < Escucha.tickActual() + 8L) {
                     chat("Probe tick missed; retrying.");
                     seg.estados.clear();
                     break;
@@ -441,7 +563,7 @@ public final class Control implements Runnable {
                 continue;
             }
             paso = 5;
-            long srvAhora = Escucha.srvTick;
+            long srvAhora = Escucha.tickActual();
             long estadoAbs = origin + seg.tick;
             // Simulator label L is real tick L-1-d; the state is just before real tick L-d.
             long horaEstado = hora + ((estadoAbs - d) - srvAhora);
@@ -462,14 +584,14 @@ public final class Control implements Runnable {
                 sim.horaParada = !ciclo;
             }
             int desde = seg.tick;
-            int minGap = (int) Math.max(24L, (Escucha.srvTick + 12L) - (origin + desde));
+            int minGap = (int) Math.max(24L, (Escucha.tickActual() + 12L) - (origin + desde));
             long tBusca = System.nanoTime();
             Buscador.Plan plan = Buscador.buscar(seg.estados, desde, minGap, VillagerRng.minutos * 1200,
                     obj, maxCandidatas, actuales, d);
             int rej = 0;
-            while (plan != null && !parar && (origin + plan.tick) < Escucha.srvTick + 12L && rej++ < 10) {
+            while (plan != null && !parar && (origin + plan.tick) < Escucha.tickActual() + 12L && rej++ < 10) {
                 int minGap2 = (int) Math.max(plan.tick - desde + 1,
-                        (Escucha.srvTick + 12L) - (origin + desde));
+                        (Escucha.tickActual() + 12L) - (origin + desde));
                 plan = Buscador.buscar(seg.estados, desde, minGap2, VillagerRng.minutos * 1200,
                         obj, maxCandidatas, actuales, d);
             }
@@ -482,11 +604,11 @@ public final class Control implements Runnable {
                 continue;
             }
             long X = origin + plan.tick;
-            double espera = Math.max(0L, X - Escucha.srvTick) / 20.0;
+            double espera = Math.max(0L, X - Escucha.tickActual()) / 20.0;
             chat(String.format("Plan: trade in %.1f s at tick +%d, new trades at +%d; possible offers: %s",
                     espera, plan.tick, plan.genera, plan.candidatas));
             paso = 6;
-            if (X < Escucha.srvTick + 12L) {
+            if (X < Escucha.tickActual() + 12L) {
                 chat("Plan tick already passed; retrying.");
                 primero = false;
                 continue;
@@ -543,7 +665,7 @@ public final class Control implements Runnable {
             for (int k = 0; k < 3 && !parar; ++k) {
                 if (k > 0) {
                     cerrarGui();
-                    esperarHasta(Escucha.srvTick + 20L);
+                    esperarHasta(Escucha.tickActual() + 20L);
                 }
                 if (!abrir()) break;
                 List<Ofertas.Oferta> v = new ArrayList<Ofertas.Oferta>(Escucha.ofertas);

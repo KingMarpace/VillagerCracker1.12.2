@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit;
  * Villager RNG: predicts villager RNG from sound pitches and trades at the
  * right tick. It never changes trade generation.
  */
-@Mod(modid = "villagerrng", name = "Villager RNG", version = "0.2.0",
+@Mod(modid = "villagerrng", name = "Villager RNG", version = "0.3.0",
         clientSideOnly = true, acceptedMinecraftVersions = "[1.12.2]")
 public class VillagerRng {
     static final ConcurrentLinkedQueue<Runnable> tareas = new ConcurrentLinkedQueue<Runnable>();
