@@ -376,15 +376,10 @@ public final class Control implements Runnable {
                 first = false;
                 continue;
             }
-            Offers.Offer already = null;
-            for (Offers.Offer o : current) {
-                if (objective.matches(o)) {
-                    already = o;
-                    break;
-                }
-            }
-            if (already != null) {
-                chat("Offer already available: " + already);
+            boolean alreadyAll = Searcher.chosen(current, objective,
+                    new ArrayList<Offers.Offer>()) != null;
+            if (alreadyAll) {
+                chat("Offer already available.");
                 return;
             }
             Offers.Offer last = current.get(current.size() - 1);
@@ -692,11 +687,10 @@ public final class Control implements Runnable {
             }
             List<Offers.Offer> added = new ArrayList<Offers.Offer>(
                     newOffers.subList(current.size(), newOffers.size()));
-            for (Offers.Offer o : added) {
-                if (objective.matches(o)) {
-                    chat("Success on attempt " + attempt + ": " + o);
-                    return;
-                }
+            boolean success = Searcher.chosen(added, objective, new ArrayList<Offers.Offer>()) != null;
+            if (success) {
+                chat("Success on attempt " + attempt + ": " + added);
+                return;
             }
             chat("Got " + added + (plan.candidates.equals(added) ? " (predicted)"
                     : " (not predicted, expected " + plan.candidates + ")"));

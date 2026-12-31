@@ -216,8 +216,25 @@ public final class CrackScreen extends GuiScreen {
                 return;
             }
             flushFields();
-            final Searcher.Objective objective = s.objective();
-            final String description = s.description();
+            // Remember every configured trade shape, not just the selected one.
+            List<Searcher.Objective> objectives = new ArrayList<Searcher.Objective>();
+            for (TradeShape sh : shapes) {
+                if (sh.kind == TradeShape.UNKNOWN) continue;
+                objectives.add(sh.objective());
+            }
+            if (objectives.isEmpty()) {
+                status = "No supported trades to crack.";
+                return;
+            }
+            final Searcher.Objective objective = objectives.size() == 1
+                    ? objectives.get(0)
+                    : new Searcher.MultiObjective(objectives);
+            StringBuilder desc = new StringBuilder("next trades: ");
+            for (int i = 0; i < shapes.size(); ++i) {
+                if (i > 0) desc.append("; ");
+                desc.append(shapes.get(i).summary());
+            }
+            final String description = desc.toString();
             int candidates = Math.max(VillagerRng.maxCandidates, shapes.size());
             mc.displayGuiScreen(parent);
             VillagerRng.start(objective, description, candidates);

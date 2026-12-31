@@ -12,6 +12,23 @@ public final class Searcher {
         boolean matches(Offers.Offer offer);
     }
 
+    /** Objective that requires every contained objective to match a distinct offer. */
+    public static final class MultiObjective implements Objective {
+        public final List<Objective> objectives = new ArrayList<Objective>();
+
+        public MultiObjective(List<Objective> objs) {
+            if (objs != null) objectives.addAll(objs);
+        }
+
+        @Override
+        public boolean matches(Offers.Offer offer) {
+            for (Objective o : objectives) {
+                if (o.matches(offer)) return true;
+            }
+            return false;
+        }
+    }
+
     static boolean isNew(Offers.Offer offer, List<Offers.Offer> current) {
         for (Offers.Offer o : current) {
             if (o.equals(offer)) return false;
@@ -98,6 +115,29 @@ public final class Searcher {
     }
 
     static Offers.Offer chosen(List<Offers.Offer> list, Objective objective, List<Offers.Offer> current) {
+        List<Objective> reqs;
+        if (objective instanceof MultiObjective) {
+            reqs = ((MultiObjective) objective).objectives;
+        } else {
+            reqs = new ArrayList<Objective>();
+            reqs.add(objective);
+        }
+        if (reqs.isEmpty()) return null;
+        // Every required objective must match a distinct new offer in the list.
+        boolean[] used = new boolean[list.size()];
+        for (Objective obj : reqs) {
+            int found = -1;
+            for (int i = 0; i < list.size(); ++i) {
+                if (used[i]) continue;
+                Offers.Offer o = list.get(i);
+                if (obj.matches(o) && isNew(o, current)) {
+                    found = i;
+                    break;
+                }
+            }
+            if (found < 0) return null;
+            used[found] = true;
+        }
         for (Offers.Offer o : list) {
             if (objective.matches(o) && isNew(o, current)) return o;
         }
