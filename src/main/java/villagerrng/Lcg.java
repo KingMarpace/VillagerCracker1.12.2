@@ -9,30 +9,31 @@ public final class Lcg {
     private Lcg() {
     }
 
-    public static long paso(long l) {
-        return l * A + C & MASK;
+    public static long step(long state) {
+        return state * A + C & MASK;
     }
 
-    public static long[] salto(long l) {
+    public static long[] jump(long steps) {
         long a = 1L, b = 0L, ma = A, mb = C;
-        while (l > 0L) {
-            if ((l & 1L) != 0L) {
+        long n = steps;
+        while (n > 0L) {
+            if ((n & 1L) != 0L) {
                 a = a * ma & MASK;
                 b = b * ma + mb & MASK;
             }
             mb = mb * ma + mb & MASK;
             ma = ma * ma & MASK;
-            l >>= 1;
+            n >>= 1;
         }
         return new long[]{a, b};
     }
 
-    public static long avanzar(long seed, long steps) {
-        long[] s = salto(steps);
+    public static long advance(long seed, long steps) {
+        long[] s = jump(steps);
         return s[0] * seed + s[1] & MASK;
     }
 
-    public static long inverso(long a, int bits) {
+    public static long inverse(long a, int bits) {
         long x = a;
         for (int i = 0; i < 6; ++i) {
             x *= 2L - a * x;
@@ -41,15 +42,15 @@ public final class Lcg {
     }
 
     /** Sound pitch to the 0..126 tone index used by the 1.12.2 client sound. */
-    public static int tono(float f, float f2) {
+    public static int tone(float f, float f2) {
         float f3 = (f - f2) * 0.2f + 1.0f;
         return (int) (f3 * 63.0f);
     }
 
-    public static int tonoTras(long seed) {
-        long s1 = paso(seed);
-        long s2 = paso(s1);
-        return tono((float) ((int) (s1 >>> 24)) / 1.6777216E7f,
+    public static int toneAfter(long seed) {
+        long s1 = step(seed);
+        long s2 = step(s1);
+        return tone((float) ((int) (s1 >>> 24)) / 1.6777216E7f,
                 (float) ((int) (s2 >>> 24)) / 1.6777216E7f);
     }
 }

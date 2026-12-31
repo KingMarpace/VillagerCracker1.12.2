@@ -13,22 +13,24 @@ import java.util.Set;
 /** Orchestrates: open GUI, probe clicks, crack seed, track state, search plan, trade, verify. */
 public final class Control implements Runnable {
     /** Ticks between probe clicks: at least 21 are needed before the villager can sound again. */
-    static final int ESPACIADO = 31;
+    static final int SPACING = 31;
     /** Send the click this many ms after the start of the previous server tick. */
-    static final long ENVIO_MS = 8L;
+    static final long SEND_MS = 8L;
     /** Remote mode: how late after the planned send time a click is still sent. */
-    static final long MARGEN_TARDIO_NS = 10_000_000L;
-    final String objetivo;
-    final int maxCandidatas;
-    volatile boolean parar;
-    EntityVillager aldeano;
-    double[] sitio;
-    volatile int intento;
-    volatile int paso;
+    static final long LATE_MARGIN_NS = 10_000_000L;
+    final Searcher.Objective objective;
+    final String description;
+    final int maxCandidates;
+    volatile boolean stop;
+    EntityVillager villager;
+    double[] site;
+    volatile int attempt;
+    volatile int step;
 
-    public Control(String objetivo, int maxCandidatas) {
-        this.objetivo = objetivo;
-        this.maxCandidatas = maxCandidatas;
+    public Control(Searcher.Objective objective, String description, int maxCandidates) {
+        this.objective = objective;
+        this.description = description;
+        this.maxCandidates = maxCandidates;
     }
 
     static void chat(String s) {
@@ -39,27 +41,27 @@ public final class Control implements Runnable {
         }
     }
 
-    void dormir(long ms) throws InterruptedException {
-        long fin = System.currentTimeMillis() + ms;
-        while (System.currentTimeMillis() < fin) {
-            if (parar) throw new InterruptedException("stopped");
-            Thread.sleep(Math.min(50L, Math.max(1L, fin - System.currentTimeMillis())));
+    void sleep(long ms) throws InterruptedException {
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end) {
+            if (stop) throw new InterruptedException("stopped");
+            Thread.sleep(Math.min(50L, Math.max(1L, end - System.currentTimeMillis())));
         }
     }
 
-    void esperarHasta(long tick) throws InterruptedException {
-        while (Escucha.tickActual() < tick) {
-            if (parar) throw new InterruptedException("stopped");
+    void waitUntil(long tick) throws InterruptedException {
+        while (Listener.currentTick() < tick) {
+            if (stop) throw new InterruptedException("stopped");
             Thread.sleep(1L);
         }
     }
 
     /** Waits until server tick 'tick' has started. False on timeout. */
-    boolean esperarInicio(long tick) throws InterruptedException {
-        long limite = System.nanoTime() + 2_000_000_000L;
-        while (Escucha.tickActual() < tick) {
-            if (parar) throw new InterruptedException("stopped");
-            if (System.nanoTime() > limite) return false;
+    boolean waitStart(long tick) throws InterruptedException {
+        long limit = System.nanoTime() + 2_000_000_000L;
+        while (Listener.currentTick() < tick) {
+            if (stop) throw new InterruptedException("stopped");
+            if (System.nanoTime() > limit) return false;
             Thread.sleep(1L);
         }
         return true;
@@ -69,18 +71,18 @@ public final class Control implements Runnable {
      * Remote mode: waits until the estimated send time for tick 'tickPrev' with 'offsetNs'.
      * Returns that nanoTime, or Long.MIN_VALUE when the clock is not fresh or time is gone.
      */
-    long esperarEnvio(long tickPrev, long offsetNs) throws InterruptedException {
+    long waitSend(long tickPrev, long offsetNs) throws InterruptedException {
         while (true) {
-            if (parar) throw new InterruptedException("stopped");
-            if (!Escucha.relojFresco()) return Long.MIN_VALUE;
-            long ini = Escucha.horaInicio(tickPrev);
-            if (ini == 0L) return Long.MIN_VALUE;
-            long objetivo = ini + offsetNs;
-            long ahora = System.nanoTime();
-            long resto = objetivo - ahora;
-            if (resto <= 0L) return objetivo;
-            if (resto > 25_000_000L) {
-                Thread.sleep(Math.max(1L, Math.min(20L, (resto - 20_000_000L) / 1_000_000L)));
+            if (stop) throw new InterruptedException("stopped");
+            if (!Listener.clockFresh()) return Long.MIN_VALUE;
+            long start = Listener.startTime(tickPrev);
+            if (start == 0L) return Long.MIN_VALUE;
+            long sendAt = start + offsetNs;
+            long now = System.nanoTime();
+            long rest = sendAt - now;
+            if (rest <= 0L) return sendAt;
+            if (rest > 25_000_000L) {
+                Thread.sleep(Math.max(1L, Math.min(20L, (rest - 20_000_000L) / 1_000_000L)));
             } else {
                 Thread.yield();
             }
@@ -91,43 +93,43 @@ public final class Control implements Runnable {
      * Sends a click packet during server tick (tick-1), so the server processes it at the
      * start of server tick 'tick' (before the villager ticks).
      */
-    boolean enviarEn(Packet<?> pkt, Packet<?> extra, long tick) throws InterruptedException {
+    boolean sendAt(Packet<?> packet, Packet<?> extra, long tick) throws InterruptedException {
         long prev = tick - 1L;
-        if (Escucha.esRemoto()) {
-            long objetivo = esperarEnvio(prev, Escucha.offsetEnvioNs());
-            if (objetivo == Long.MIN_VALUE) return false;
-            if (System.nanoTime() - objetivo > MARGEN_TARDIO_NS) return false;
-            Juego.enviar(pkt);
-            if (extra != null) Juego.enviar(extra);
+        if (Listener.isRemote()) {
+            long sendAt = waitSend(prev, Listener.sendOffsetNs());
+            if (sendAt == Long.MIN_VALUE) return false;
+            if (System.nanoTime() - sendAt > LATE_MARGIN_NS) return false;
+            Game.send(packet);
+            if (extra != null) Game.send(extra);
             return true;
         }
-        if (!esperarInicio(prev)) return false;
-        long ini = Escucha.horaInicio(prev);
-        if (ini == 0L) return false;
-        long objetivo = ini + ENVIO_MS * 1_000_000L;
-        long ahora = System.nanoTime();
-        if (ahora < objetivo) {
-            long resto = objetivo - ahora;
-            if (resto > 2_000_000L) Thread.sleep(Math.min(30L, (resto - 1_000_000L) / 1_000_000L));
-            while (System.nanoTime() < objetivo) {
-                if (parar) throw new InterruptedException("stopped");
+        if (!waitStart(prev)) return false;
+        long start = Listener.startTime(prev);
+        if (start == 0L) return false;
+        long sendAt = start + SEND_MS * 1_000_000L;
+        long now = System.nanoTime();
+        if (now < sendAt) {
+            long rest = sendAt - now;
+            if (rest > 2_000_000L) Thread.sleep(Math.min(30L, (rest - 1_000_000L) / 1_000_000L));
+            while (System.nanoTime() < sendAt) {
+                if (stop) throw new InterruptedException("stopped");
                 Thread.yield();
             }
         }
-        if (Escucha.srvTick != prev) return false;
-        if (System.nanoTime() > ini + 38_000_000L) return false;
-        Juego.enviar(pkt);
-        if (extra != null) Juego.enviar(extra);
+        if (Listener.serverTick != prev) return false;
+        if (System.nanoTime() > start + 38_000_000L) return false;
+        Game.send(packet);
+        if (extra != null) Game.send(extra);
         return true;
     }
 
     /** Waits until the client trade container matches the resting state (slots 0 and 2 filled). */
-    boolean listo() throws InterruptedException {
-        long fin = System.currentTimeMillis() + 2000L;
-        while (System.currentTimeMillis() < fin) {
-            if (parar) throw new InterruptedException("stopped");
-            Boolean b = VillagerRng.enJuego(() -> Juego.cursorVacio()
-                    && Juego.enCasilla(0) != null && Juego.enCasilla(2) != null);
+    boolean ready() throws InterruptedException {
+        long end = System.currentTimeMillis() + 2000L;
+        while (System.currentTimeMillis() < end) {
+            if (stop) throw new InterruptedException("stopped");
+            Boolean b = VillagerRng.inGame(() -> Game.cursorEmpty()
+                    && Game.slotItem(0) != null && Game.slotItem(2) != null);
             if (b != null && b) return true;
             Thread.sleep(20L);
         }
@@ -135,90 +137,90 @@ public final class Control implements Runnable {
     }
 
     /** Prepares a click on the client thread and sends it to be processed at server tick 'tick'. */
-    boolean clicEn(int slot, long tick) throws InterruptedException {
-        CPacketClickWindow pk;
+    boolean clickAt(int slot, long tick) throws InterruptedException {
+        CPacketClickWindow packet;
         try {
-            pk = VillagerRng.enJuego(() -> Juego.prepararClic(slot));
+            packet = VillagerRng.inGame(() -> Game.prepareClick(slot));
         } catch (RuntimeException e) {
             return false;
         }
-        if (pk == null) return false;
-        return enviarEn(pk, null, tick);
+        if (packet == null) return false;
+        return sendAt(packet, null, tick);
     }
 
     /** Pick up the payment from slot 0 at tick-4 (silent) and put it back at tick (tone). */
-    boolean pareja(long tick) throws InterruptedException {
-        if (!listo()) return false;
-        return clicEn(0, tick - 4L) && clicEn(0, tick);
+    boolean pair(long tick) throws InterruptedException {
+        if (!ready()) return false;
+        return clickAt(0, tick - 4L) && clickAt(0, tick);
     }
 
-    boolean cerca(Escucha.Sonido s) {
-        double dx = s.x - sitio[0], dy = s.y - sitio[1], dz = s.z - sitio[2];
+    boolean near(Listener.Sound s) {
+        double dx = s.x - site[0], dy = s.y - site[1], dz = s.z - site[2];
         return dx * dx + dy * dy + dz * dz < 4.0;
     }
 
-    List<Escucha.Sonido> sonidosDesde(int idx) {
-        List<Escucha.Sonido> out = new ArrayList<Escucha.Sonido>();
-        List<Escucha.Sonido> copy;
-        synchronized (Escucha.sonidos) {
-            copy = new ArrayList<Escucha.Sonido>(
-                    Escucha.sonidos.subList(Math.min(idx, Escucha.sonidos.size()), Escucha.sonidos.size()));
+    List<Listener.Sound> soundsSince(int index) {
+        List<Listener.Sound> out = new ArrayList<Listener.Sound>();
+        List<Listener.Sound> copy;
+        synchronized (Listener.sounds) {
+            copy = new ArrayList<Listener.Sound>(
+                    Listener.sounds.subList(Math.min(index, Listener.sounds.size()), Listener.sounds.size()));
         }
-        for (Escucha.Sonido s : copy) {
-            if (cerca(s)) out.add(s);
+        for (Listener.Sound s : copy) {
+            if (near(s)) out.add(s);
         }
         return out;
     }
 
-    boolean abrir() throws InterruptedException {
+    boolean open() throws InterruptedException {
         for (int i = 0; i < 5; ++i) {
-            if (Boolean.TRUE.equals(VillagerRng.enJuego(Juego::comercioAbierto))) return true;
-            int n = Escucha.listas;
-            VillagerRng.enJuego(() -> {
-                Juego.interactuar(aldeano);
+            if (Boolean.TRUE.equals(VillagerRng.inGame(Game::tradeOpen))) return true;
+            int n = Listener.listCount;
+            VillagerRng.inGame(() -> {
+                Game.interact(villager);
                 return null;
             });
-            for (int j = 0; j < 60 && Escucha.listas == n; ++j) dormir(50);
-            dormir(300);
-            if (Escucha.listas > n && Boolean.TRUE.equals(VillagerRng.enJuego(Juego::comercioAbierto))) {
+            for (int j = 0; j < 60 && Listener.listCount == n; ++j) sleep(50);
+            sleep(300);
+            if (Listener.listCount > n && Boolean.TRUE.equals(VillagerRng.inGame(Game::tradeOpen))) {
                 return true;
             }
-            dormir(1000);
+            sleep(1000);
         }
         return false;
     }
 
-    void cerrar() throws InterruptedException {
-        VillagerRng.enJuego(() -> {
-            Juego.cerrarMenu();
+    void close() throws InterruptedException {
+        VillagerRng.inGame(() -> {
+            Game.closeMenu();
             return null;
         });
-        dormir(500);
+        sleep(500);
     }
 
     /** Closes the trade GUI on the client; the server processes the close on the next tick. */
-    void cerrarGui() throws InterruptedException {
-        if (!Boolean.TRUE.equals(VillagerRng.enJuego(Juego::comercioAbierto))) return;
-        VillagerRng.enJuego(() -> {
-            Juego.cerrarMenu();
+    void closeGui() throws InterruptedException {
+        if (!Boolean.TRUE.equals(VillagerRng.inGame(Game::tradeOpen))) return;
+        VillagerRng.inGame(() -> {
+            Game.closeMenu();
             return null;
         });
-        esperarHasta(Escucha.tickActual() + 2L);
+        waitUntil(Listener.currentTick() + 2L);
     }
 
-    static boolean poner(int id, int count, int dest) {
-        int slot = Juego.buscarEnInventario(id, count);
+    static boolean put(int id, int count, int dest) {
+        int slot = Game.findInInventory(id, count);
         if (slot < 0) return false;
-        Juego.clic(slot);
-        Juego.clic(dest);
-        return Juego.cursorVacio();
+        Game.click(slot);
+        Game.click(dest);
+        return Game.cursorEmpty();
     }
 
-    boolean prepararCompra(final Ofertas.Oferta o) {
-        Boolean r = VillagerRng.enJuego(() -> {
-            if (!Juego.cursorVacio()) return false;
-            if (!poner(o.id1, o.n1, 0)) return false;
-            if (o.id2 >= 0 && !poner(o.id2, o.n2, 1)) return false;
+    boolean preparePurchase(final Offers.Offer offer) {
+        Boolean r = VillagerRng.inGame(() -> {
+            if (!Game.cursorEmpty()) return false;
+            if (!put(offer.id1, offer.n1, 0)) return false;
+            if (offer.id2 >= 0 && !put(offer.id2, offer.n2, 1)) return false;
             return true;
         });
         return r != null && r;
@@ -230,71 +232,71 @@ public final class Control implements Runnable {
      * confirmation. A click sent at time E(M)+x is processed at tick M when x is small
      * enough (click reaches the server before tick M starts) and at tick M+1 otherwise.
      */
-    void calibrarRemoto() throws InterruptedException {
+    void calibrateRemote() throws InterruptedException {
         long lo = -120_000_000L;
         long hi = 40_000_000L;
         boolean ok = true;
-        for (int it = 0; it < 7 && ok && !parar; ++it) {
+        for (int it = 0; it < 7 && ok && !stop; ++it) {
             long x = (lo + hi) / 2L;
-            CPacketClickWindow pk;
+            CPacketClickWindow packet;
             try {
-                pk = VillagerRng.enJuego(() -> Juego.prepararClic(0));
+                packet = VillagerRng.inGame(() -> Game.prepareClick(0));
             } catch (RuntimeException e) {
                 ok = false;
                 break;
             }
-            if (pk == null) {
+            if (packet == null) {
                 ok = false;
                 break;
             }
-            int antes = Escucha.confirmaciones;
-            long M = Escucha.tickActual();
-            if (M == 0L) {
+            int before = Listener.confirmations;
+            long m = Listener.currentTick();
+            if (m == 0L) {
                 ok = false;
                 break;
             }
-            long objetivo = Escucha.horaInicio(M) + x;
-            while (objetivo < System.nanoTime() + 60_000_000L) {
-                ++M;
-                objetivo = Escucha.horaInicio(M) + x;
+            long sendTime = Listener.startTime(m) + x;
+            while (sendTime < System.nanoTime() + 60_000_000L) {
+                ++m;
+                sendTime = Listener.startTime(m) + x;
             }
-            long obj = esperarEnvio(M, x);
-            if (obj == Long.MIN_VALUE) {
+            long when = waitSend(m, x);
+            if (when == Long.MIN_VALUE) {
                 ok = false;
                 break;
             }
-            Juego.enviar(pk);
-            long limite = System.nanoTime() + 1_500_000_000L;
-            while (Escucha.confirmaciones == antes && System.nanoTime() < limite) {
-                if (parar) throw new InterruptedException("stopped");
+            Game.send(packet);
+            long limit = System.nanoTime() + 1_500_000_000L;
+            while (Listener.confirmations == before && System.nanoTime() < limit) {
+                if (stop) throw new InterruptedException("stopped");
                 Thread.sleep(1L);
             }
-            if (Escucha.confirmaciones == antes) {
+            if (Listener.confirmations == before) {
                 ok = false;
                 break;
             }
-            long F = Escucha.ultimaConfirmacion;
-            long label = Escucha.tickServidorEn(F);
-            if (label <= M) lo = x;
+            long f = Listener.lastConfirmation;
+            long label = Listener.serverTickAt(f);
+            if (label <= m) lo = x;
             else hi = x;
         }
-        if (parar) throw new InterruptedException("stopped");
+        if (stop) throw new InterruptedException("stopped");
         if (ok) {
             long x = (lo + hi) / 2L;
             long offset = 25_000_000L + x;
-            Escucha.fijarEnvioRemoto(offset);
+            Listener.setRemoteSend(offset);
             System.out.println(String.format(
                     "[VillagerRNG] remote calibration: RTT ~ %.1f ms, send offset %.1f ms",
                     (25.0 - x / 1e6), offset / 1e6));
         } else {
             int ping = -1;
             try {
-                ping = VillagerRng.enJuego(Juego::ping);
+                ping = VillagerRng.inGame(Game::ping);
             } catch (RuntimeException ignored) {
             }
             long rtt = ping > 0 ? ping * 1_000_000L : 20_000_000L;
             long offset = 50_000_000L - rtt;
-            Escucha.fijarEnvioRemoto(offset);
+            Listener.setRemoteSend(offset);
             System.out.println(String.format(
                     "[VillagerRNG] remote calibration failed (tab ping %d ms); using send offset %.1f ms",
                     ping, offset / 1e6));
@@ -304,7 +306,7 @@ public final class Control implements Runnable {
     @Override
     public void run() {
         try {
-            correr();
+            execute();
         } catch (InterruptedException e) {
             chat("Stopped.");
         } catch (Throwable t) {
@@ -315,386 +317,391 @@ public final class Control implements Runnable {
         }
     }
 
-    void correr() throws Exception {
-        final String nombre = objetivo;
-        final Buscador.Objetivo obj = Objetivos.porNombre(nombre);
-        long finSrv = System.currentTimeMillis() + 1500L;
-        boolean sp = Boolean.TRUE.equals(VillagerRng.enJuego(Juego::esSingleplayer));
-        if (sp) {
-            while (Escucha.srvTick == 0L && System.currentTimeMillis() < finSrv && !parar) {
+    void execute() throws Exception {
+        final Searcher.Objective objective = this.objective;
+        long serverEnd = System.currentTimeMillis() + 1500L;
+        boolean singleplayer = Boolean.TRUE.equals(VillagerRng.inGame(Game::isSingleplayer));
+        if (singleplayer) {
+            while (Listener.serverTick == 0L && System.currentTimeMillis() < serverEnd && !stop) {
                 Thread.sleep(20L);
             }
-            if (Escucha.srvTick == 0L) {
+            if (Listener.serverTick == 0L) {
                 chat("The singleplayer server tick clock is not ready; press F7 again in a moment.");
                 return;
             }
         } else {
-            long finRem = System.currentTimeMillis() + 5000L;
-            while (!Escucha.remotoListo() && System.currentTimeMillis() < finRem && !parar) {
+            long remoteEnd = System.currentTimeMillis() + 5000L;
+            while (!Listener.remoteReady() && System.currentTimeMillis() < remoteEnd && !stop) {
                 Thread.sleep(20L);
             }
-            if (!Escucha.remotoListo()) {
+            if (!Listener.remoteReady()) {
                 chat("Remote server clock not ready. Wait a few seconds and press F7 again.");
                 return;
             }
         }
-        aldeano = VillagerRng.enJuego(Juego::aldeanoCercano);
-        if (aldeano == null) {
+        villager = VillagerRng.inGame(Game::nearestVillager);
+        if (villager == null) {
             chat("No villager within 16 blocks.");
             return;
         }
-        sitio = VillagerRng.enJuego(() -> Juego.posicion(aldeano));
-        final int prof = VillagerRng.enJuego(() -> Juego.profesion(aldeano));
-        double dist = VillagerRng.enJuego(() -> Juego.distancia(Juego.jugador(), aldeano));
-        if (dist > 4.0) {
-            chat("Move within 4 blocks of the villager (" + String.format("%.1f", dist) + " blocks).");
+        site = VillagerRng.inGame(() -> Game.position(villager));
+        final int profession = VillagerRng.inGame(() -> Game.profession(villager));
+        double distance = VillagerRng.inGame(() -> Game.distance(Game.player(), villager));
+        if (distance > 4.0) {
+            chat("Move within 4 blocks of the villager (" + String.format("%.1f", distance) + " blocks).");
             return;
         }
-        chat("Target: " + Objetivos.descripcion(nombre) + " (profession id " + prof + ")");
-        int intento = 0;
-        boolean primero = true;
-        while (!parar) {
-            ++intento;
-            this.intento = intento;
-            if (!primero) {
-                cerrar();
-                dormir(2000);
+        chat("Target: " + description + " (profession id " + profession + ")");
+        int attempt = 0;
+        boolean first = true;
+        while (!stop) {
+            ++attempt;
+            this.attempt = attempt;
+            if (!first) {
+                close();
+                sleep(2000);
             }
-            primero = false;
-            if (!abrir()) {
+            first = false;
+            if (!open()) {
                 chat("Could not open the trade GUI.");
                 return;
             }
-            List<Ofertas.Oferta> actuales = new ArrayList<Ofertas.Oferta>(Escucha.ofertas);
-            final int gastadas = Escucha.gastadas;
-            final int usos = Escucha.usos;
-            final int maxUsos = Escucha.maxUsos;
-            if (actuales.isEmpty()) {
+            List<Offers.Offer> current = new ArrayList<Offers.Offer>(Listener.offers);
+            final int disabled = Listener.disabledOffers;
+            final int uses = Listener.toolUses;
+            final int maxUses = Listener.maxTradeUses;
+            if (current.isEmpty()) {
                 chat("No offers visible; waiting...");
-                dormir(1000);
-                primero = false;
+                sleep(1000);
+                first = false;
                 continue;
             }
-            Ofertas.Oferta ya = Objetivos.actual(nombre, actuales);
-            if (ya != null) {
-                chat("Offer already available: " + ya);
-                return;
-            }
-            Ofertas.Oferta ultima = actuales.get(actuales.size() - 1);
-            if (!Objetivos.comerciable(ultima)) {
-                chat("Last offer needs more than 64 items: " + ultima);
-                return;
-            }
-            chat("Attempt " + intento + ": last offer = " + ultima);
-            // With a second payment item the pick-up click plays the tone (4 ticks before the
-            // put-back click); with one payment item only the put-back click plays it.
-            final int d = ultima.id2 >= 0 ? 4 : 0;
-            int[] cl = Ofertas.detectar(VillagerRegistry.getById(prof), actuales);
-            final int carrera = cl[0], nivel = cl[1];
-            final int idx = actuales.size() - 1;
-            VillagerRng.enJuego(() -> {
-                Juego.elegirOferta(idx);
-                return null;
-            });
-            dormir(300);
-            if (Escucha.esRemoto()) calibrarRemoto();
-            if (!prepararCompra(ultima)) {
-                chat("Missing items in inventory to fill slots 0/1 for: " + ultima);
-                return;
-            }
-            if (!listo()) {
-                chat("Result slot is empty; retrying.");
-                primero = false;
-                dormir(1000);
-                continue;
-            }
-            paso = 1;
-            // Give the placement click time to play its sound and reset the sound timer.
-            dormir(250);
-            long W = Escucha.tickActual() + 28L;
-            int s0 = Escucha.sonidos.size();
-            boolean fallo = false;
-            boolean caliente = false;
-            for (int tries = 0; tries < 4 && !caliente && !fallo && !parar; ++tries) {
-                long target = W + (long) ESPACIADO * tries;
-                if (!pareja(target)) {
-                    fallo = true;
+            Offers.Offer already = null;
+            for (Offers.Offer o : current) {
+                if (objective.matches(o)) {
+                    already = o;
                     break;
                 }
-                esperarHasta(target + 10L);
-                if (!sonidosDesde(s0).isEmpty()) {
-                    W = target;
-                    caliente = true;
+            }
+            if (already != null) {
+                chat("Offer already available: " + already);
+                return;
+            }
+            Offers.Offer last = current.get(current.size() - 1);
+            if (!Targets.tradable(last)) {
+                chat("Last offer needs more than 64 items: " + last);
+                return;
+            }
+            chat("Attempt " + attempt + ": last offer = " + last);
+            // With a second payment item the pick-up click plays the tone (4 ticks before the
+            // put-back click); with one payment item only the put-back click plays it.
+            final int d = last.id2 >= 0 ? 4 : 0;
+            int[] careerInfo = Offers.detectCareer(VillagerRegistry.getById(profession), current);
+            final int career = careerInfo[0], level = careerInfo[1];
+            final int index = current.size() - 1;
+            VillagerRng.inGame(() -> {
+                Game.selectOffer(index);
+                return null;
+            });
+            sleep(300);
+            if (Listener.isRemote()) calibrateRemote();
+            if (!preparePurchase(last)) {
+                chat("Missing items in inventory to fill slots 0/1 for: " + last);
+                return;
+            }
+            if (!ready()) {
+                chat("Result slot is empty; retrying.");
+                first = false;
+                sleep(1000);
+                continue;
+            }
+            step = 1;
+            // Give the placement click time to play its sound and reset the sound timer.
+            sleep(250);
+            long w = Listener.currentTick() + 28L;
+            int soundStart = Listener.sounds.size();
+            boolean failed = false;
+            boolean warm = false;
+            for (int tries = 0; tries < 4 && !warm && !failed && !stop; ++tries) {
+                long probeTick = w + (long) SPACING * tries;
+                if (!pair(probeTick)) {
+                    failed = true;
+                    break;
+                }
+                waitUntil(probeTick + 10L);
+                if (!soundsSince(soundStart).isEmpty()) {
+                    w = probeTick;
+                    warm = true;
                 }
             }
-            if (fallo) {
+            if (failed) {
                 chat("Click timing miss; retrying.");
-                primero = false;
+                first = false;
                 continue;
             }
-            if (!caliente) {
+            if (!warm) {
                 chat("No answer from the villager; retrying.");
-                primero = false;
+                first = false;
                 continue;
             }
-            s0 = Escucha.sonidos.size();
-            paso = 2;
-            long[] esp = new long[21];
-            for (int i = 0; i < 21; ++i) esp[i] = W + (long) ESPACIADO * (i + 1L);
-            for (int i = 0; i < 21 && !fallo; ++i) {
-                if (!pareja(esp[i])) fallo = true;
+            soundStart = Listener.sounds.size();
+            step = 2;
+            long[] probes = new long[21];
+            for (int i = 0; i < 21; ++i) probes[i] = w + (long) SPACING * (i + 1L);
+            for (int i = 0; i < 21 && !failed; ++i) {
+                if (!pair(probes[i])) failed = true;
             }
-            if (fallo) {
+            if (failed) {
                 chat("Click timing miss; retrying.");
-                primero = false;
+                first = false;
                 continue;
             }
-            List<Escucha.Sonido> rec = sonidosDesde(s0);
-            long finEspera = esp[20] + 12L;
-            while (rec.size() < 21 && Escucha.tickActual() < finEspera && !parar) {
-                dormir(20L);
-                rec = sonidosDesde(s0);
+            List<Listener.Sound> heard = soundsSince(soundStart);
+            long waitEnd = probes[20] + 12L;
+            while (heard.size() < 21 && Listener.currentTick() < waitEnd && !stop) {
+                sleep(20L);
+                heard = soundsSince(soundStart);
             }
-            if (rec.size() != 21) {
-                chat("Heard " + rec.size() + " probe sounds instead of 21; retrying.");
-                primero = false;
+            if (heard.size() != 21) {
+                chat("Heard " + heard.size() + " probe sounds instead of 21; retrying.");
+                first = false;
                 continue;
             }
             long[] ticks = new long[21];
             float[] pitches = new float[21];
-            int[] tonos = new int[21];
+            int[] tones = new int[21];
             StringBuilder diag = new StringBuilder();
             for (int i = 0; i < 21; ++i) {
-                ticks[i] = esp[i];
-                pitches[i] = rec.get(i).pitch;
-                tonos[i] = rec.get(i).tono;
-                long off = rec.get(i).serverTick - esp[i];
+                ticks[i] = probes[i];
+                pitches[i] = heard.get(i).pitch;
+                tones[i] = heard.get(i).tone;
+                long off = heard.get(i).serverTick - probes[i];
                 if (i > 0) diag.append(' ');
                 diag.append(off);
             }
             System.out.println("[VillagerRNG] probe sound tick offset from click: " + diag
                     + " (expected " + (-d) + ")");
-            long[] tk = new long[8];
-            float[] pi = new float[8];
-            System.arraycopy(ticks, 0, tk, 0, 8);
-            System.arraycopy(pitches, 0, pi, 0, 8);
-            paso = 3;
-            Set<Long> seeds = new LinkedHashSet<Long>(Cracker.crack(tk, pi, 2, 5));
-            if (seeds.isEmpty()) seeds = Cracker.crack(tk, pi, 2, 6);
+            long[] crackTicks = new long[8];
+            float[] crackPitches = new float[8];
+            System.arraycopy(ticks, 0, crackTicks, 0, 8);
+            System.arraycopy(pitches, 0, crackPitches, 0, 8);
+            step = 3;
+            Set<Long> seeds = new LinkedHashSet<Long>(Cracker.crack(crackTicks, crackPitches, 2, 5));
+            if (seeds.isEmpty()) seeds = Cracker.crack(crackTicks, crackPitches, 2, 6);
             if (seeds.isEmpty()) {
                 chat("Could not crack the seed; retrying.");
-                primero = false;
+                first = false;
                 continue;
             }
             long origin = ticks[7];
-            long hora = VillagerRng.enJuego(Juego::horaMundo);
-            boolean cielo = Boolean.TRUE.equals(VillagerRng.enJuego(Juego::conCielo));
-            boolean lluvia = Boolean.TRUE.equals(VillagerRng.enJuego(Juego::llueve));
-            boolean bioma = Boolean.TRUE.equals(VillagerRng.enJuego(Juego::puedeLlover));
-            boolean otros = Boolean.TRUE.equals(VillagerRng.enJuego(() -> Juego.otroVillagerCerca3(aldeano, 3.0)));
-            boolean cerca3 = dist <= 3.0;
-            boolean ciclo = Boolean.TRUE.equals(VillagerRng.enJuego(Juego::cicloDia));
-            List<Simulador> estados = new ArrayList<Simulador>();
+            long worldTime = VillagerRng.inGame(Game::worldTime);
+            boolean skyLight = Boolean.TRUE.equals(VillagerRng.inGame(Game::hasSkyLight));
+            boolean raining = Boolean.TRUE.equals(VillagerRng.inGame(Game::isRaining));
+            boolean biomeRain = Boolean.TRUE.equals(VillagerRng.inGame(Game::biomeCanRain));
+            boolean others = Boolean.TRUE.equals(VillagerRng.inGame(() -> Game.otherVillagerNear(villager, 3.0)));
+            boolean near3 = distance <= 3.0;
+            boolean dayCycle = Boolean.TRUE.equals(VillagerRng.inGame(Game::dayCycle));
+            List<Simulator> states = new ArrayList<Simulator>();
             for (long seed : seeds) {
-                for (int fase3 = 0; fase3 < 3; ++fase3) {
+                for (int phase = 0; phase < 3; ++phase) {
                     for (int lk = -1; lk <= 79; ++lk) {
-                        boolean activo = lk >= 0;
-                        for (int bq = 0; bq < 120; ++bq) {
-                            Simulador sim = new Simulador(seed, -80, fase3, activo, Math.max(lk, 0), bq);
+                        boolean active = lk >= 0;
+                        for (int divider = 0; divider < 120; ++divider) {
+                            Simulator sim = new Simulator(seed, -80, phase, active, Math.max(lk, 0), divider);
                             sim.ticks = 0;
-                            sim.cliente = true;
+                            sim.trading = true;
                             int next = 8;
                             boolean ok = true;
-                            long fin = ticks[20] - origin;
-                            for (int step = 1; step <= fin && ok; ++step) {
-                                int tono = sim.tick();
-                                if (tono >= 0) {
+                            long end = ticks[20] - origin;
+                            for (int s = 1; s <= end && ok; ++s) {
+                                int tone = sim.tick();
+                                if (tone >= 0) {
                                     ok = false;
                                     break;
                                 }
-                                if (next <= 20 && step == ticks[next] - origin) {
-                                    int t = sim.clic();
-                                    if (t != tonos[next]) ok = false;
+                                if (next <= 20 && s == ticks[next] - origin) {
+                                    int t = sim.click();
+                                    if (t != tones[next]) ok = false;
                                     next++;
                                 }
                             }
-                            if (!ok || next != 21 || sim.perdido) continue;
-                            estados.add(sim);
+                            if (!ok || next != 21 || sim.lost) continue;
+                            states.add(sim);
                         }
                     }
                 }
             }
-            if (estados.isEmpty()) {
+            if (states.isEmpty()) {
                 chat("No matching RNG state; retrying.");
-                primero = false;
+                first = false;
                 continue;
             }
-            System.out.println("[VillagerRNG] " + estados.size() + " state hypotheses after 21 probe clicks");
-            paso = 4;
-            Seguimiento seg = new Seguimiento(estados, (int) (ticks[20] - origin));
-            seg.compactar();
-            int probes = 0;
-            while (!seg.unico() && probes < 18 && !seg.estados.isEmpty() && !parar) {
-                long ahoraRel = Escucha.tickActual() - origin;
-                int minGap = (int) Math.max(ESPACIADO, ahoraRel - seg.tick + 9L);
-                int sonda = seg.mejorSonda(minGap, 1200);
-                if (sonda < 0) sonda = seg.tick + minGap;
-                long target = origin + sonda;
-                if (target < Escucha.tickActual() + 8L) {
+            System.out.println("[VillagerRNG] " + states.size() + " state hypotheses after 21 probe clicks");
+            step = 4;
+            Tracker tracker = new Tracker(states, (int) (ticks[20] - origin));
+            tracker.compact();
+            int probeCount = 0;
+            while (!tracker.unique() && probeCount < 18 && !tracker.states.isEmpty() && !stop) {
+                long nowRel = Listener.currentTick() - origin;
+                int minGap = (int) Math.max(SPACING, nowRel - tracker.tick + 9L);
+                int probe = tracker.bestProbe(minGap, 1200);
+                if (probe < 0) probe = tracker.tick + minGap;
+                long targetTick = origin + probe;
+                if (targetTick < Listener.currentTick() + 8L) {
                     chat("Probe tick missed; retrying.");
-                    seg.estados.clear();
+                    tracker.states.clear();
                     break;
                 }
-                int antes = Escucha.sonidos.size();
-                if (!pareja(target)) {
+                int before = Listener.sounds.size();
+                if (!pair(targetTick)) {
                     chat("Click timing miss; retrying.");
-                    seg.estados.clear();
+                    tracker.states.clear();
                     break;
                 }
-                esperarHasta(target + 8L);
-                List<int[]> oidos = new ArrayList<int[]>();
-                for (Escucha.Sonido so : sonidosDesde(antes)) oidos.add(new int[]{0, so.tono});
-                seg.avanzar(sonda, true, oidos);
-                probes++;
+                waitUntil(targetTick + 8L);
+                List<int[]> heardProbe = new ArrayList<int[]>();
+                for (Listener.Sound sound : soundsSince(before)) heardProbe.add(new int[]{0, sound.tone});
+                tracker.advance(probe, true, heardProbe);
+                probeCount++;
             }
-            if (seg.estados.isEmpty()) {
+            if (tracker.states.isEmpty()) {
                 chat("RNG state lost while probing; retrying.");
-                primero = false;
+                first = false;
                 continue;
             }
-            paso = 5;
-            long srvAhora = Escucha.tickActual();
-            long estadoAbs = origin + seg.tick;
+            step = 5;
+            long serverNow = Listener.currentTick();
+            long stateAbs = origin + tracker.tick;
             // Simulator label L is real tick L-1-d; the state is just before real tick L-d.
-            long horaEstado = hora + ((estadoAbs - d) - srvAhora);
-            for (Simulador sim : seg.estados) {
-                sim.profesion = prof;
-                sim.carrera = carrera;
-                sim.nivel = nivel;
-                sim.ofertas = actuales.size();
-                sim.ofertasGastadas = gastadas;
-                sim.usos = usos;
-                sim.usosMax = maxUsos;
-                sim.conCielo = cielo;
-                sim.lluvia = lluvia;
-                sim.biomaLluvia = bioma;
-                sim.jugadorCerca3 = cerca3;
-                sim.otrosCerca3 = otros;
-                sim.hora = horaEstado;
-                sim.horaParada = !ciclo;
+            long stateTime = worldTime + ((stateAbs - d) - serverNow);
+            for (Simulator sim : tracker.states) {
+                sim.profession = profession;
+                sim.career = career;
+                sim.level = level;
+                sim.offers = current.size();
+                sim.disabledOffers = disabled;
+                sim.toolUses = uses;
+                sim.maxTradeUses = maxUses;
+                sim.hasSkyLight = skyLight;
+                sim.raining = raining;
+                sim.biomeCanRain = biomeRain;
+                sim.playerClose3 = near3;
+                sim.otherClose3 = others;
+                sim.worldTime = stateTime;
+                sim.timeStopped = !dayCycle;
             }
-            int desde = seg.tick;
-            int minGap = (int) Math.max(24L, (Escucha.tickActual() + 12L) - (origin + desde));
-            long tBusca = System.nanoTime();
-            Buscador.Plan plan = Buscador.buscar(seg.estados, desde, minGap, VillagerRng.minutos * 1200,
-                    obj, maxCandidatas, actuales, d);
-            int rej = 0;
-            while (plan != null && !parar && (origin + plan.tick) < Escucha.tickActual() + 12L && rej++ < 10) {
-                int minGap2 = (int) Math.max(plan.tick - desde + 1,
-                        (Escucha.tickActual() + 12L) - (origin + desde));
-                plan = Buscador.buscar(seg.estados, desde, minGap2, VillagerRng.minutos * 1200,
-                        obj, maxCandidatas, actuales, d);
+            int from = tracker.tick;
+            int minGap = (int) Math.max(24L, (Listener.currentTick() + 12L) - (origin + from));
+            long searchStart = System.nanoTime();
+            Searcher.Plan plan = Searcher.search(tracker.states, from, minGap, VillagerRng.minutes * 1200,
+                    objective, maxCandidates, current, d);
+            int rejected = 0;
+            while (plan != null && !stop && (origin + plan.tick) < Listener.currentTick() + 12L && rejected++ < 10) {
+                int minGap2 = (int) Math.max(plan.tick - from + 1,
+                        (Listener.currentTick() + 12L) - (origin + from));
+                plan = Searcher.search(tracker.states, from, minGap2, VillagerRng.minutes * 1200,
+                        objective, maxCandidates, current, d);
             }
-            System.out.println("[VillagerRNG] plan search " + (System.nanoTime() - tBusca) / 1000000L
-                    + " ms, states=" + seg.estados.size() + ", probes=" + probes + ", desde=" + desde);
+            System.out.println("[VillagerRNG] plan search " + (System.nanoTime() - searchStart) / 1000000L
+                    + " ms, states=" + tracker.states.size() + ", probes=" + probeCount + ", from=" + from);
             if (plan == null) {
-                chat("No suitable trade found in " + VillagerRng.minutos + " minutes; retrying.");
-                dormir(2000);
-                primero = false;
+                chat("No suitable trade found in " + VillagerRng.minutes + " minutes; retrying.");
+                sleep(2000);
+                first = false;
                 continue;
             }
-            long X = origin + plan.tick;
-            double espera = Math.max(0L, X - Escucha.tickActual()) / 20.0;
+            long tradeTick = origin + plan.tick;
+            double waitSeconds = Math.max(0L, tradeTick - Listener.currentTick()) / 20.0;
             chat(String.format("Plan: trade in %.1f s at tick +%d, new trades at +%d; possible offers: %s",
-                    espera, plan.tick, plan.genera, plan.candidatas));
-            paso = 6;
-            if (X < Escucha.tickActual() + 12L) {
+                    waitSeconds, plan.tick, plan.generates, plan.candidates));
+            step = 6;
+            if (tradeTick < Listener.currentTick() + 12L) {
                 chat("Plan tick already passed; retrying.");
-                primero = false;
+                first = false;
                 continue;
             }
-            esperarHasta(X - 8L);
-            final int slotDeposito = VillagerRng.enJuego(Juego::slotVacioJugador);
-            final CPacketClickWindow[] pks = new CPacketClickWindow[4];
-            final Packet<?>[] cierre = new Packet<?>[1];
-            if (!listo()) {
+            waitUntil(tradeTick - 8L);
+            final int depositSlot = VillagerRng.inGame(Game::emptyPlayerSlot);
+            final CPacketClickWindow[] packets = new CPacketClickWindow[4];
+            final Packet<?>[] closePacket = new Packet<?>[1];
+            if (!ready()) {
                 chat("Trade slots not ready; retrying.");
-                primero = false;
+                first = false;
                 continue;
             }
-            Boolean prep = VillagerRng.enJuego(() -> {
-                if (!Juego.cursorVacio()) return false;
-                pks[0] = Juego.prepararClic(0);
-                pks[1] = Juego.prepararClic(0);
-                pks[2] = Juego.prepararClic(2);
-                pks[3] = Juego.prepararClic(slotDeposito);
-                cierre[0] = Juego.paqueteCerrar();
+            Boolean prepared = VillagerRng.inGame(() -> {
+                if (!Game.cursorEmpty()) return false;
+                packets[0] = Game.prepareClick(0);
+                packets[1] = Game.prepareClick(0);
+                packets[2] = Game.prepareClick(2);
+                packets[3] = Game.prepareClick(depositSlot);
+                closePacket[0] = Game.closePacket();
                 return true;
             });
-            if (prep == null || !prep) {
+            if (prepared == null || !prepared) {
                 chat("Could not prepare the trade; retrying.");
-                primero = false;
+                first = false;
                 continue;
             }
-            fallo = false;
-            if (!enviarEn(pks[0], null, X - 4L)) fallo = true;
-            else if (!enviarEn(pks[1], null, X)) fallo = true;
-            else if (!enviarEn(pks[2], null, X + 1L)) fallo = true;
-            else if (!enviarEn(pks[3], cierre[0], X + 2L)) fallo = true;
-            if (!fallo) {
+            failed = false;
+            if (!sendAt(packets[0], null, tradeTick - 4L)) failed = true;
+            else if (!sendAt(packets[1], null, tradeTick)) failed = true;
+            else if (!sendAt(packets[2], null, tradeTick + 1L)) failed = true;
+            else if (!sendAt(packets[3], closePacket[0], tradeTick + 2L)) failed = true;
+            if (!failed) {
                 try {
-                    VillagerRng.enJuego(() -> {
-                        Juego.cerrarLocal();
+                    VillagerRng.inGame(() -> {
+                        Game.closeLocal();
                         return null;
                     });
                 } catch (RuntimeException e) {
-                    fallo = true;
+                    failed = true;
                 }
             }
-            if (fallo) {
+            if (failed) {
                 chat("Plan timing missed; retrying.");
-                primero = false;
+                first = false;
                 continue;
             }
-            paso = 7;
+            step = 7;
             // The villager only counts the 40-tick reset timer down while the trade GUI is
             // closed (isTrading() false), and the server does not tick while the game is paused.
             // Wait in server ticks for the tick that generates the new offers, then reopen.
-            esperarHasta(Math.max(origin + plan.genera, X + 41L) + 3L);
-            List<Ofertas.Oferta> nuevas = null;
-            for (int k = 0; k < 3 && !parar; ++k) {
+            waitUntil(Math.max(origin + plan.generates, tradeTick + 41L) + 3L);
+            List<Offers.Offer> newOffers = null;
+            for (int k = 0; k < 3 && !stop; ++k) {
                 if (k > 0) {
-                    cerrarGui();
-                    esperarHasta(Escucha.tickActual() + 20L);
+                    closeGui();
+                    waitUntil(Listener.currentTick() + 20L);
                 }
-                if (!abrir()) break;
-                List<Ofertas.Oferta> v = new ArrayList<Ofertas.Oferta>(Escucha.ofertas);
-                if (v.size() > actuales.size()) {
-                    nuevas = v;
+                if (!open()) break;
+                List<Offers.Offer> visible = new ArrayList<Offers.Offer>(Listener.offers);
+                if (visible.size() > current.size()) {
+                    newOffers = visible;
                     break;
                 }
                 // Not generated yet: close the GUI again so the reset timer keeps running.
             }
-            if (parar) throw new InterruptedException("stopped");
-            if (nuevas == null) {
+            if (stop) throw new InterruptedException("stopped");
+            if (newOffers == null) {
                 chat("No new offer after the trade; retrying.");
-                cerrarGui();
-                dormir(2000);
-                primero = false;
+                closeGui();
+                sleep(2000);
+                first = false;
                 continue;
             }
-            List<Ofertas.Oferta> agregadas = new ArrayList<Ofertas.Oferta>(
-                    nuevas.subList(actuales.size(), nuevas.size()));
-            for (Ofertas.Oferta o : agregadas) {
-                if (obj.vale(o)) {
-                    chat("Success on attempt " + intento + ": " + o);
+            List<Offers.Offer> added = new ArrayList<Offers.Offer>(
+                    newOffers.subList(current.size(), newOffers.size()));
+            for (Offers.Offer o : added) {
+                if (objective.matches(o)) {
+                    chat("Success on attempt " + attempt + ": " + o);
                     return;
                 }
             }
-            chat("Got " + agregadas + (plan.candidatas.equals(agregadas) ? " (predicted)"
-                    : " (not predicted, expected " + plan.candidatas + ")"));
-            dormir(2000);
-            primero = false;
+            chat("Got " + added + (plan.candidates.equals(added) ? " (predicted)"
+                    : " (not predicted, expected " + plan.candidates + ")"));
+            sleep(2000);
+            first = false;
         }
     }
 }

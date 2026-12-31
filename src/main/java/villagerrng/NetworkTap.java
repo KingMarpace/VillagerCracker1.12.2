@@ -12,21 +12,21 @@ import net.minecraft.util.SoundEvent;
  * Observes server packets on a remote connection and timestamps them on the network
  * thread. It does not change the packets: everything is passed on as received.
  */
-public final class TapRed extends ChannelInboundHandlerAdapter {
+public final class NetworkTap extends ChannelInboundHandlerAdapter {
     @Override
     public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
-        long ahora = System.nanoTime();
+        long now = System.nanoTime();
         try {
             if (msg instanceof SPacketTimeUpdate) {
-                RelojRemoto.ancla(((SPacketTimeUpdate) msg).getTotalWorldTime() + 1L, ahora);
+                RemoteClock.anchor(((SPacketTimeUpdate) msg).getTotalWorldTime() + 1L, now);
             } else if (msg instanceof SPacketConfirmTransaction) {
-                Escucha.confirmacion(ahora);
+                Listener.confirmation(now);
             } else if (msg instanceof SPacketSoundEffect) {
                 SPacketSoundEffect p = (SPacketSoundEffect) msg;
                 SoundEvent s = p.getSound();
                 if (s != null) {
-                    Escucha.sonidoRed(s.getSoundName().getPath(), p.getPitch(),
-                            p.getX(), p.getY(), p.getZ(), ahora);
+                    Listener.networkSound(s.getSoundName().getPath(), p.getPitch(),
+                            p.getX(), p.getY(), p.getZ(), now);
                 }
             } else if (msg instanceof SPacketCustomSound) {
                 SPacketCustomSound p = (SPacketCustomSound) msg;
@@ -34,7 +34,7 @@ public final class TapRed extends ChannelInboundHandlerAdapter {
                 if (n != null) {
                     int k = n.indexOf(':');
                     if (k >= 0) n = n.substring(k + 1);
-                    Escucha.sonidoRed(n, p.getPitch(), p.getX(), p.getY(), p.getZ(), ahora);
+                    Listener.networkSound(n, p.getPitch(), p.getX(), p.getY(), p.getZ(), now);
                 }
             }
         } catch (Throwable ignored) {

@@ -24,35 +24,35 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.text.TextComponentString;
 
 /** Client-side game actions. Must be called on the client thread. */
-public final class Juego {
-    private Juego() {
+public final class Game {
+    private Game() {
     }
 
     static Minecraft mc() {
         return Minecraft.getMinecraft();
     }
 
-    static EntityPlayerSP jugador() {
+    static EntityPlayerSP player() {
         return mc().player;
     }
 
-    static EntityVillager aldeanoCercano() {
+    static EntityVillager nearestVillager() {
         Minecraft mc = mc();
         if (mc.world == null || mc.player == null) return null;
         EntityVillager best = null;
-        double bd = 16.0 * 16.0;
+        double bestDist = 16.0 * 16.0;
         for (Entity e : mc.world.loadedEntityList) {
             if (!(e instanceof EntityVillager)) continue;
             double d = e.getDistanceSq(mc.player);
-            if (d < bd) {
-                bd = d;
+            if (d < bestDist) {
+                bestDist = d;
                 best = (EntityVillager) e;
             }
         }
         return best;
     }
 
-    static boolean otroVillagerCerca3(EntityVillager v, double r) {
+    static boolean otherVillagerNear(EntityVillager v, double r) {
         if (mc().world == null) return false;
         for (Entity e : mc().world.loadedEntityList) {
             if (e instanceof EntityVillager && e != v && e.getDistance(v) <= r) return true;
@@ -60,35 +60,35 @@ public final class Juego {
         return false;
     }
 
-    static double[] posicion(Entity e) {
+    static double[] position(Entity e) {
         return new double[]{e.posX, e.posY, e.posZ};
     }
 
-    static double distancia(Entity a, Entity b) {
+    static double distance(Entity a, Entity b) {
         return a.getDistance(b);
     }
 
-    static int profesion(EntityVillager v) {
+    static int profession(EntityVillager v) {
         return v.getProfession();
     }
 
-    static long horaMundo() {
+    static long worldTime() {
         return mc().world == null ? -1L : mc().world.getWorldTime();
     }
 
-    static boolean conCielo() {
+    static boolean hasSkyLight() {
         return mc().world != null && mc().world.provider.hasSkyLight();
     }
 
-    static boolean llueve() {
+    static boolean isRaining() {
         return mc().world != null && mc().world.isRaining();
     }
 
-    static boolean comercioAbierto() {
+    static boolean tradeOpen() {
         return mc().currentScreen instanceof GuiMerchant;
     }
 
-    static boolean esSingleplayer() {
+    static boolean isSingleplayer() {
         return mc().isSingleplayer();
     }
 
@@ -100,59 +100,59 @@ public final class Juego {
         return info == null ? -1 : info.getResponseTime();
     }
 
-    static Container contenedor() {
-        return jugador().openContainer;
+    static Container container() {
+        return player().openContainer;
     }
 
-    static int ventana() {
-        return contenedor().windowId;
+    static int window() {
+        return container().windowId;
     }
 
-    static void clic(int slot) {
+    static void click(int slot) {
         PlayerControllerMP pc = mc().playerController;
-        pc.windowClick(ventana(), slot, 0, ClickType.PICKUP, jugador());
+        pc.windowClick(window(), slot, 0, ClickType.PICKUP, player());
     }
 
     /**
      * Runs the client side of a click and builds the packet (without sending it).
      * Must be called on the client thread.
      */
-    static CPacketClickWindow prepararClic(int slot) {
-        Container c = contenedor();
-        short id = c.getNextTransactionID(jugador().inventory);
-        ItemStack r = c.slotClick(slot, 0, ClickType.PICKUP, jugador());
-        return new CPacketClickWindow(ventana(), slot, 0, ClickType.PICKUP, r, id);
+    static CPacketClickWindow prepareClick(int slot) {
+        Container c = container();
+        short id = c.getNextTransactionID(player().inventory);
+        ItemStack r = c.slotClick(slot, 0, ClickType.PICKUP, player());
+        return new CPacketClickWindow(window(), slot, 0, ClickType.PICKUP, r, id);
     }
 
     /** Sends a packet to the server. Safe from any thread. */
-    static void enviar(Packet<?> p) {
+    static void send(Packet<?> p) {
         if (mc().getConnection() != null) mc().getConnection().sendPacket(p);
     }
 
-    static CPacketCloseWindow paqueteCerrar() {
-        return new CPacketCloseWindow(ventana());
+    static CPacketCloseWindow closePacket() {
+        return new CPacketCloseWindow(window());
     }
 
     /** Closes the trade GUI on the client without sending a close packet. */
-    static void cerrarLocal() {
-        EntityPlayerSP p = jugador();
+    static void closeLocal() {
+        EntityPlayerSP p = player();
         p.inventory.setItemStack(ItemStack.EMPTY);
         p.openContainer.onContainerClosed(p);
         p.openContainer = p.inventoryContainer;
         mc().displayGuiScreen(null);
     }
 
-    static boolean puedeLlover() {
+    static boolean biomeCanRain() {
         if (mc().world == null || mc().player == null) return true;
         return mc().world.getBiome(new BlockPos(mc().player)).canRain();
     }
 
-    static boolean cicloDia() {
+    static boolean dayCycle() {
         return mc().world == null || mc().world.getGameRules().getBoolean("doDaylightCycle");
     }
 
-    static void elegirOferta(int index) {
-        Container c = contenedor();
+    static void selectOffer(int index) {
+        Container c = container();
         if (c instanceof ContainerMerchant) {
             ((ContainerMerchant) c).setCurrentRecipeIndex(index);
         }
@@ -163,22 +163,22 @@ public final class Juego {
         }
     }
 
-    static void cerrarMenu() {
+    static void closeMenu() {
         if (mc().currentScreen != null) {
             mc().player.closeScreen();
         }
     }
 
-    static void interactuar(Entity e) {
+    static void interact(Entity e) {
         mc().playerController.interactWithEntity(mc().player, e, EnumHand.MAIN_HAND);
     }
 
-    static int casillas() {
-        return contenedor().inventorySlots.size();
+    static int slotCount() {
+        return container().inventorySlots.size();
     }
 
-    static int[] enCasilla(int slot) {
-        Container c = contenedor();
+    static int[] slotItem(int slot) {
+        Container c = container();
         if (slot < 0 || slot >= c.inventorySlots.size()) return null;
         Slot s = c.getSlot(slot);
         ItemStack st = s.getStack();
@@ -186,24 +186,24 @@ public final class Juego {
         return new int[]{Item.getIdFromItem(st.getItem()), st.getCount()};
     }
 
-    static boolean cursorVacio() {
-        ItemStack st = jugador().inventory.getItemStack();
+    static boolean cursorEmpty() {
+        ItemStack st = player().inventory.getItemStack();
         return st == null || st.isEmpty();
     }
 
-    static int buscarEnInventario(int itemId, int minCount) {
-        int n = casillas();
+    static int findInInventory(int itemId, int minCount) {
+        int n = slotCount();
         for (int i = 3; i < n && i < 39; ++i) {
-            int[] s = enCasilla(i);
+            int[] s = slotItem(i);
             if (s != null && s[0] == itemId && s[1] >= minCount) return i;
         }
         return -1;
     }
 
-    static int slotVacioJugador() {
-        int n = casillas();
+    static int emptyPlayerSlot() {
+        int n = slotCount();
         for (int i = 3; i < n && i < 39; ++i) {
-            if (enCasilla(i) == null) return i;
+            if (slotItem(i) == null) return i;
         }
         return 3;
     }

@@ -1,7 +1,7 @@
 [{
   "modid": "villagerrng",
-  "name": "Villager RNG",
-  "description": "Logs villager sound pitches.",
+  "name": "Villager RNG Manipulator",
+  "description": "Predicts villager RNG from sound pitches and trades for configured offers at the right tick.",
   "version": "${version}",
   "mcversion": "${mcversion}"
 }]

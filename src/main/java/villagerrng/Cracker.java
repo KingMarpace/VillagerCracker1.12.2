@@ -53,7 +53,7 @@ public final class Cracker {
         long t = (1 - M) >> 2, inv = t;
         for (int k = 0; k < 6; k++) inv *= 2 - t * inv;
 
-        for (long u : Reticulo.buscar(mult, lo, hi, 46, 16)) {
+        for (long u : Lattice.search(mult, lo, hi, 46, 16)) {
             long low = (u * inv) & MASK46;
             for (long top = 0; top < 4; top++) {
                 long end = verify(low | (top << 46), p, at);
