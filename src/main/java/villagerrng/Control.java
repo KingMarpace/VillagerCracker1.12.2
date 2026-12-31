@@ -164,6 +164,16 @@ public final class Control implements Runnable {
         dormir(500);
     }
 
+    /** Closes the trade GUI on the client; the server processes the close on the next tick. */
+    void cerrarGui() throws InterruptedException {
+        if (!Boolean.TRUE.equals(VillagerRng.enJuego(Juego::comercioAbierto))) return;
+        VillagerRng.enJuego(() -> {
+            Juego.cerrarMenu();
+            return null;
+        });
+        esperarHasta(Escucha.srvTick + 2L);
+    }
+
     static boolean poner(int id, int count, int dest) {
         int slot = Juego.buscarEnInventario(id, count);
         if (slot < 0) return false;
@@ -255,6 +265,9 @@ public final class Control implements Runnable {
                 return;
             }
             chat("Attempt " + intento + ": last offer = " + ultima);
+            // With a second payment item the pick-up click plays the tone (4 ticks before the
+            // put-back click); with one payment item only the put-back click plays it.
+            final int d = ultima.id2 >= 0 ? 4 : 0;
             int[] cl = Ofertas.detectar(VillagerRegistry.getById(prof), actuales);
             final int carrera = cl[0], nivel = cl[1];
             final int idx = actuales.size() - 1;
@@ -333,10 +346,12 @@ public final class Control implements Runnable {
                 ticks[i] = esp[i];
                 pitches[i] = rec.get(i).pitch;
                 tonos[i] = rec.get(i).tono;
+                long off = rec.get(i).serverTick - esp[i];
                 if (i > 0) diag.append(' ');
-                diag.append(rec.get(i).serverTick - esp[i]);
+                diag.append(off);
             }
-            System.out.println("[VillagerRNG] probe sound tick offset from click: " + diag);
+            System.out.println("[VillagerRNG] probe sound tick offset from click: " + diag
+                    + " (expected " + (-d) + ")");
             long[] tk = new long[8];
             float[] pi = new float[8];
             System.arraycopy(ticks, 0, tk, 0, 8);
@@ -428,7 +443,8 @@ public final class Control implements Runnable {
             paso = 5;
             long srvAhora = Escucha.srvTick;
             long estadoAbs = origin + seg.tick;
-            long horaEstado = hora + (estadoAbs - srvAhora);
+            // Simulator label L is real tick L-1-d; the state is just before real tick L-d.
+            long horaEstado = hora + ((estadoAbs - d) - srvAhora);
             for (Simulador sim : seg.estados) {
                 sim.profesion = prof;
                 sim.carrera = carrera;
@@ -449,13 +465,13 @@ public final class Control implements Runnable {
             int minGap = (int) Math.max(24L, (Escucha.srvTick + 12L) - (origin + desde));
             long tBusca = System.nanoTime();
             Buscador.Plan plan = Buscador.buscar(seg.estados, desde, minGap, VillagerRng.minutos * 1200,
-                    obj, maxCandidatas, actuales);
+                    obj, maxCandidatas, actuales, d);
             int rej = 0;
             while (plan != null && !parar && (origin + plan.tick) < Escucha.srvTick + 12L && rej++ < 10) {
                 int minGap2 = (int) Math.max(plan.tick - desde + 1,
                         (Escucha.srvTick + 12L) - (origin + desde));
                 plan = Buscador.buscar(seg.estados, desde, minGap2, VillagerRng.minutos * 1200,
-                        obj, maxCandidatas, actuales);
+                        obj, maxCandidatas, actuales, d);
             }
             System.out.println("[VillagerRNG] plan search " + (System.nanoTime() - tBusca) / 1000000L
                     + " ms, states=" + seg.estados.size() + ", probes=" + probes + ", desde=" + desde);
@@ -467,8 +483,8 @@ public final class Control implements Runnable {
             }
             long X = origin + plan.tick;
             double espera = Math.max(0L, X - Escucha.srvTick) / 20.0;
-            chat(String.format("Plan: trade in %.1f s at tick +%d; possible offers: %s",
-                    espera, plan.tick, plan.candidatas));
+            chat(String.format("Plan: trade in %.1f s at tick +%d, new trades at +%d; possible offers: %s",
+                    espera, plan.tick, plan.genera, plan.candidatas));
             paso = 6;
             if (X < Escucha.srvTick + 12L) {
                 chat("Plan tick already passed; retrying.");
@@ -519,20 +535,42 @@ public final class Control implements Runnable {
                 continue;
             }
             paso = 7;
-            dormir(3000);
-            if (!abrir()) {
-                chat("Could not reopen the trade GUI; retrying.");
+            // The villager only counts the 40-tick reset timer down while the trade GUI is
+            // closed (isTrading() false), and the server does not tick while the game is paused.
+            // Wait in server ticks for the tick that generates the new offers, then reopen.
+            esperarHasta(Math.max(origin + plan.genera, X + 41L) + 3L);
+            List<Ofertas.Oferta> nuevas = null;
+            for (int k = 0; k < 3 && !parar; ++k) {
+                if (k > 0) {
+                    cerrarGui();
+                    esperarHasta(Escucha.srvTick + 20L);
+                }
+                if (!abrir()) break;
+                List<Ofertas.Oferta> v = new ArrayList<Ofertas.Oferta>(Escucha.ofertas);
+                if (v.size() > actuales.size()) {
+                    nuevas = v;
+                    break;
+                }
+                // Not generated yet: close the GUI again so the reset timer keeps running.
+            }
+            if (parar) throw new InterruptedException("stopped");
+            if (nuevas == null) {
+                chat("No new offer after the trade; retrying.");
+                cerrarGui();
+                dormir(2000);
                 primero = false;
                 continue;
             }
-            List<Ofertas.Oferta> nuevas = new ArrayList<Ofertas.Oferta>(Escucha.ofertas);
-            Ofertas.Oferta nueva = nuevas.size() > actuales.size() ? nuevas.get(nuevas.size() - 1) : null;
-            if (nueva != null && obj.vale(nueva)) {
-                chat("Success on attempt " + intento + ": " + nueva);
-                return;
+            List<Ofertas.Oferta> agregadas = new ArrayList<Ofertas.Oferta>(
+                    nuevas.subList(actuales.size(), nuevas.size()));
+            for (Ofertas.Oferta o : agregadas) {
+                if (obj.vale(o)) {
+                    chat("Success on attempt " + intento + ": " + o);
+                    return;
+                }
             }
-            chat("Got " + (nueva == null ? "no new offer" : nueva)
-                    + (nueva != null && plan.candidatas.contains(nueva) ? " (predicted)" : " (not predicted)"));
+            chat("Got " + agregadas + (plan.candidatas.equals(agregadas) ? " (predicted)"
+                    : " (not predicted, expected " + plan.candidatas + ")"));
             dormir(2000);
             primero = false;
         }

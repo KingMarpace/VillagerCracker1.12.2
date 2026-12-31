@@ -280,7 +280,10 @@ public final class Simulador implements Ofertas.Rng {
         if (mirarEnt) --lookEnt;
     }
 
-    /** Probe click on trade slot 0 (toggles the item stack). */
+    /**
+     * Click on trade slot 0 that can play a tone: the put-back click (one payment item)
+     * or the pick-up click (two payment items). verifySellingItem only rolls when ls > -60.
+     */
     public int clic() {
         if (ls > -60) {
             ls = -80;
