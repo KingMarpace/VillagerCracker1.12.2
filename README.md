@@ -1,54 +1,41 @@
-# [Example Mod](https://github.com/Cadiboo/Example-Mod) 
-### An example mod created by [Cadiboo](https://github.com/Cadiboo) to try and get new modders to use good code practices
-This contains the basic setup for a normal mod, and the included files use good code practices.
-### All credits for Forge, FML etc go to their respective owners.
-Any code written by me is free for any use at all. Some credit would be nice though :)
-Download the repository, follow the directions to install Forge from the README.txt in the root directory and you're ready to go!
+# Villager RNG Manipulator
 
-# This is currently for 1.12.2 only. A 1.13.2 version is being worked on.
+Minecraft mod for 1.12.2 (Forge). It cracks a villager's random generator from the pitch of its sounds when you place the payment, then trades on the exact tick required to get whatever trade you put in the program. 
 
-## Setting up a repository
-1. Download and extract (or Clone/Fork) the repository to a folder you will be able to find and write a mod in
+**It is very important that the villager you use isn't close to any other mobs and is over 80 blocks from the nearest village, and only use this contraption at daytime and clear weather or in the end/nether. The villager must also be in  a 1x1 box to prevent it from pathfinding. Otherwise the villager makes different RNG calls that the program doesn't expect yet and it won't work. Also do not click off of your game window, as it might miss the timings then.**
 
-#### Using Eclipse
-2. Open up your command prompt and go to that folder
-3. Run the `setupDecompWorkspace` gradle task
-	- On Mac: run `./gradlew setupDecompWorkspace`
-	- On Windows: run `gradlew setupDecompWorkspace`
-4. Run the `eclipse` gradle task
-	- On Mac: run `./gradlew eclipse`
-	- On Windows: run `gradlew eclipse`
-5. Open eclipse... TODO add instructions (read the forge tutorial in README.txt for now)
+## Features
 
-#### Using IntelliJ
-2. Open IntelliJ Idea
-3. Open the workspace as a gradle project(File -> Open -> Navigate to the MDK directory). It will have a gradle icon next to it
-4. In the pop-up window check "Create separate module per source set" and select `Use default gradle wrapper`. This will import the project as a gradle project.
-5. Wait for the importing to be done and then open the gradle sub-menu. This can be done by mousing over the square icon in the bottom left of IDEA and selecting Gradle in the popup.
-6. In the open window expand Tasks -> forgegradle and double-click the `setupDecompWorkspace` task.
-7. Run the genIntellijRuns task. This will generate the runs for your workspace.
-8. Click the `Refresh all gradle projects` button.
+- Top-right "RNG Crack" button on the villager trade screen opens a crack GUI.
+- Shows next-level trade shapes with configurable prices and enchantments.
+- "Crack and Get" button cracks for all configured trades in the batch.
+- Works in singleplayer, LAN, and remote multiplayer. It does need tick perfect timing so an unstable connection/high ping to the server probably breaks the program.
+- The mod doesn't hook into trade generation or whatever, it fully cracks the RNG even in singleplayer (so it isn't cheating)
 
-## Concepts
-A Proxy holds code that is run EXCLUSIVELY on the physical client or the physical server. It's only purpose is to handle code that can't be run on the other physical side (i.e. it will crash the game if run on the wrong side). Any common code should be run from literally anywhere else. 
+## Build
 
-Modding with Minecraft Forge is pretty simple, but it has quite a few conventions & pre-requisites that are unique to it and are actually pretty important and vital to having your mod work properly. I’ve been Modding for a little while, and have been programming & coding for a few years now so I’ve put together an Example Mod to help new modders start Modding (in the correct way, using the right conventions etc) as fast as possible, with as little hassle as possible and with as few problems as possible.
-My example mod is meant to be easy to set up, and you can just hop right into Modding in a correct & working framework by editing, modifying and adding to the code.
-The example mod starts you off using RegistryEvents (the proper way to register blocks, items etc.), the @ObjectHolder annotation (the proper way to access & use your blocks, items etc.), the SidedProxy system (the proper way to differentiate between DedicatedServer & Client sided code) and some examples of how to use all the systems in the proper way. (Sorry if this is sounding a bit scary, because of the nuances of Minecraft, Forge and Modding in general there are ways in which stuff has to be done that isn’t always the way you would first think of).
+1. Install JDK 8.
+2. Run `./gradlew build` (or `gradlew.bat build` on Windows).
+3. The jar is in `build/libs/`.
 
+## Credits
 
-### Eclipse Formatter
-If you are using eclipse you can go to Preferences > Formatter and import the eclipse formatter file (Cadiboo's Eclipse Formatter.xml)
-### Changing your username
-You can change your username by launching Minecraft with the `-username` argument. You can do this in eclipse by going to Run > Run Configurations > YOUR CONFIGURATION > Arguments and putting  `-username YOUR USERNAME` into the text box
+- Original Spanish mod: "Villager RNG" by pwilzi and Daniela___ (Minecraft 1.7.10). 
+- This whole "villager sound pitch" thing was not at all invented by me, I heard of it via a video by Dani: https://www.youtube.com/watch?v=Qd25w4KB9Vc
+- This port was fully coded by AI. I did do my own testing, but no guarantees.
 
+## How it works
 
-### See Also
-- [Cubicoder's tutorials](https://cubicoder.github.io)
-- [Jabelar's test mod](https://github.com/jabelar/ExampleMod-1.12)
-- [Choonsters test mod](https://github.com/Choonster-Minecraft-Mods/TestMod3)
-- [Draco18s's Reasonable Realism](https://github.com/Draco18s/ReasonableRealism)
-- [Diesieben07's mods](https://github.com/diesieben07)
-- [Forge test mods](https://github.com/MinecraftForge/MinecraftForge/tree/1.12.x/src/test)
-- [V0idWalk3r's mods](https://github.com/V0idWa1k3r)
-- [jriwanek's Forge Modding Skeleton](https://github.com/jriwanek/ForgeModdingSkeleton/)
+This mod clicks a tradable item into the villager GUI 20 times, hears the villager trade sound, which is sent in a packet with the precise pitch it has. This series of pitches is compared against the entity RNG and code path that should have created it and a lattice program is applied to reverse the RNG. Now the program will wait until the exact game tick (gt) when the villager has advanced its internal RNG sufficiently to get whatever trade you selected. If it would take over 30 minutes of waiting to get the desired trade the program exits early. You can just reload the villager to reload chances (if it says you need to wait 15 minutes, after reloading the villager its RNG is reset completely so after cracking the RNG again it may turn into 5 minutes).
+
+If none of the above paragraph made sense to you: To go into more detail I'd need to explain RNG I think, that stands for Random Number Generator, the way it is implemented for Minecraft villagers is using a Linear Congruential Generator. That means that random numbers used by villagers aren't fully random, because there is a hidden number inside the RNG. This number gets advanced whenever a new random number is requested. If you can observe a sufficient amount of these 'output' random numbers you can calculate that hidden internal number. Once you have that hidden internal number, the requested numbers it'll generate next are fully predictable, so the program knows that if it waits for some game tick x and trades then the villager will generate the desired trades. For all this you do need to know how the program works internally, but for Minecraft that is no problem as the mapped source code is available. 
+
+For more info on RNG cracking in minecraft I highly recommend a video series that player xcom6000 made a while ago (RNG Manipulation and You), that's pretty much where I got this stuff from. Those videos are included in this playlist I found on youtube, which contains more minecraft RNG videos: https://youtube.com/playlist?list=PL_-37SNkklbJGUalfrO7bkkOjB3DU_MHg&si=Pi7ZseGQGbGawOVY 
+
+## Is it cheating?
+
+This is a difficult question to answer because it isn't an objective question. Some people would consider any modification of either client or server cheating and not "true vanilla" gameplay. What's most important is that you have fun in whichever way you play the game. For what it's worth, my opinion and that of many others is that *as long as what you're doing is possible on a vanilla server, it is legit*. This modification only modifies the client so it also works on vanilla servers. Technically you could do this exact same method by building some elaborate program that converts game sounds to mp3, listens to the mp3s, finds what the pitch was, uses precise timing to click buttons on your screen and it wouldn't require a mod. If you're interested in such a thing, because you think this is too cheaty, I highly recommend a video of mine which shows a fully vanilla setup to crack and manipulate villagers RNG to get whatever trade you want: https://www.youtube.com/watch?v=F0etFYGDFiY This does require a large ingame build and a program outside the game to put your measurements into and convert them to how you should manipulate the villagers RNG.
+
+## Improvements 
+
+I think this program could be improved by including automatic RNG advancing. This would require clicking in the gui additional times to advance the villagers RNG, this would make it so that you wouldn't have to wait as long as you sometimes have to with the current program.

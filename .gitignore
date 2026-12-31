@@ -18,17 +18,20 @@ production
 build
 .gradle
 
+# minecraft run data
+run
+logs
+*.log
+*.log.gz
+
 # other
 eclipse
-run
 
 *.DS_Store*
 
-# OPTIONAL - release JARs
-!/build/
-/build/*
-!/build/libs/
-/build/libs/*sources*
+# local files
+src.zip
+gradle-keystore-gradle.properties
 
-#Mac setup script
+# Mac setup script
 !/mac_setup.command
