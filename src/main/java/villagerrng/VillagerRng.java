@@ -153,7 +153,8 @@ public class VillagerRng {
                     chat("Stopping...");
                 } else {
                     net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
-                    if (mc.player == null || mc.world == null) return;
+                    if (mc.player == null || mc.world == null || mc.world.provider == null) return;
+                    if (mc.getRenderViewEntity() == null) mc.setRenderViewEntity(mc.player);
                     if (Game.nearestVillager() == null) {
                         chat("No villager within 16 blocks.");
                     } else {
