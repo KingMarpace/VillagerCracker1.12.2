@@ -136,6 +136,8 @@ public final class Listener {
     /** pairs {worldTick, nanoTime} at each client tick. */
     static final List<long[]> TIMES = new ArrayList<long[]>();
     public static volatile List<Offers.Offer> offers = Collections.emptyList();
+    /** Last client world seen on the client tick thread; used to detect dimension changes. */
+    private static Object lastWorld;
     public static volatile int disabledOffers;
     public static volatile int toolUses;
     public static volatile int maxTradeUses = 7;
@@ -167,7 +169,22 @@ public final class Listener {
     public void onTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.START) return;
         Minecraft mc = Minecraft.getMinecraft();
-        if (mc.world == null || mc.player == null) return;
+        if (mc.world == null || mc.player == null || mc.world.provider == null) return;
+        // Dimension/world changes invalidate the client tick mapping, the cached offers and
+        // any running search. Drop the stale state instead of letting it touch the new world.
+        if (mc.world != lastWorld) {
+            lastWorld = mc.world;
+            boolean wasRemote = remote;
+            clear();
+            remote = wasRemote;
+            VillagerRng.tasks.clear();
+            if (VillagerRng.control != null) VillagerRng.control.stop = true;
+        }
+        // Keep the render view entity valid so the renderer never dereferences null in
+        // dimensions such as the Nether.
+        if (mc.getRenderViewEntity() == null) {
+            mc.setRenderViewEntity(mc.player);
+        }
         long tick = ++clock;
         synchronized (TIMES) {
             TIMES.add(new long[]{tick, System.nanoTime()});

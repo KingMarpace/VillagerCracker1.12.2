@@ -77,7 +77,7 @@ public final class Game {
     }
 
     static boolean hasSkyLight() {
-        return mc().world != null && mc().world.provider.hasSkyLight();
+        return mc().world != null && mc().world.provider != null && mc().world.provider.hasSkyLight();
     }
 
     static boolean isRaining() {
@@ -143,12 +143,14 @@ public final class Game {
     }
 
     static boolean biomeCanRain() {
-        if (mc().world == null || mc().player == null) return true;
-        return mc().world.getBiome(new BlockPos(mc().player)).canRain();
+        if (mc().world == null || mc().player == null || mc().world.provider == null) return true;
+        net.minecraft.world.biome.Biome b = mc().world.getBiome(new BlockPos(mc().player));
+        return b == null || b.canRain();
     }
 
     static boolean dayCycle() {
-        return mc().world == null || mc().world.getGameRules().getBoolean("doDaylightCycle");
+        if (mc().world == null || mc().world.getGameRules() == null) return true;
+        return mc().world.getGameRules().getBoolean("doDaylightCycle");
     }
 
     static void selectOffer(int index) {

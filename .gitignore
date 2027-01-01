@@ -33,5 +33,8 @@ eclipse
 src.zip
 gradle-keystore-gradle.properties
 
+# AI-only files (not tracked)
+AI_README.md
+
 # Mac setup script
 !/mac_setup.command

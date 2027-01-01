@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit;
  * Villager RNG Manipulator: predicts villager RNG from sound pitches and trades at the
  * right tick. It never changes trade generation.
  */
-@Mod(modid = "villagerrng", name = "Villager RNG Manipulator", version = "0.5.0",
+@Mod(modid = "villagerrng", name = "Villager RNG Manipulator", version = "0.5.1",
         clientSideOnly = true, acceptedMinecraftVersions = "[1.12.2]")
 public class VillagerRng {
     static final ConcurrentLinkedQueue<Runnable> tasks = new ConcurrentLinkedQueue<Runnable>();
@@ -153,7 +153,8 @@ public class VillagerRng {
                     chat("Stopping...");
                 } else {
                     net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
-                    if (mc.player == null || mc.world == null) return;
+                    if (mc.player == null || mc.world == null || mc.world.provider == null) return;
+                    if (mc.getRenderViewEntity() == null) mc.setRenderViewEntity(mc.player);
                     if (Game.nearestVillager() == null) {
                         chat("No villager within 16 blocks.");
                     } else {
